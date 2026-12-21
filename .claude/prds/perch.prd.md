@@ -100,8 +100,8 @@ Quality bar
 
 | # | Milestone | Outcome | Status | Plan |
 |---|---|---|---|---|
-| 1 | Shell and module contract | Perch runs as a menu bar agent, shows a notch on every chosen display, expands and collapses, hosts a placeholder module; settings can enable, disable and reorder modules | in-progress | `.claude/plans/perch.plan.md` |
-| 2 | Pomodoro | A focus timer runs from the notch, remaining time visible when collapsed | pending | — |
+| 1 | Shell and module contract | Perch runs as a menu bar agent, shows a notch on every chosen display, expands and collapses, hosts a placeholder module; settings can enable, disable and reorder modules | complete | `.claude/plans/perch.plan.md` |
+| 2 | Pomodoro | A focus timer runs from the notch, remaining time visible when collapsed | in-progress | — |
 | 3 | System monitor | CPU, memory and disk usage visible at a glance | pending | — |
 | 4 | Shelf | Files can be dropped on the notch and dragged out later, surviving a restart | pending | — |
 | 5 | Calendar | Today's and upcoming events with a next-event countdown, or a clear fallback if access is denied | pending | — |

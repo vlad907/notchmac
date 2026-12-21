@@ -102,6 +102,8 @@ public final class ModuleContext {
     /// until `ensureStorageDirectory()` is called.
     public let storageDirectory: URL
     public let scheduler: Scheduling
+    /// The current time. Injected so time-based logic can be tested.
+    public let now: () -> Date
 
     private let liveActivitySink: (LiveActivity?) -> Void
 
@@ -110,8 +112,10 @@ public final class ModuleContext {
         defaults: UserDefaults,
         storageDirectory: URL,
         scheduler: Scheduling,
+        now: @escaping () -> Date = Date.init,
         liveActivitySink: @escaping (LiveActivity?) -> Void
     ) {
+        self.now = now
         self.moduleID = moduleID
         self.defaults = ModuleDefaults(store: defaults, moduleID: moduleID)
         self.storageDirectory = storageDirectory

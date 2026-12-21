@@ -4,6 +4,7 @@
 @MainActor
 public enum ModuleRegistry {
     public static let all: [any NotchModule.Type] = [
+        PomodoroModule.self,
         PlaceholderModule.self,
     ]
 }

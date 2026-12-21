@@ -2,7 +2,7 @@
 
 A modular productivity hub that lives in the notch area of the Mac screen. Menu bar agent, no Dock icon, all data local.
 
-Status: Milestone 1 (shell and module contract). One placeholder module; real modules follow. Requirements are in [.claude/prds/perch.prd.md](.claude/prds/perch.prd.md), the plan in [.claude/plans/perch.plan.md](.claude/plans/perch.plan.md).
+Status: shell and module contract done; Pomodoro module built. More modules follow. Requirements are in [.claude/prds/perch.prd.md](.claude/prds/perch.prd.md), the plan in [.claude/plans/perch.plan.md](.claude/plans/perch.plan.md).
 
 ## Requirements
 
