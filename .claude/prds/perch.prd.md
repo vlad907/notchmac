@@ -101,12 +101,12 @@ Quality bar
 | # | Milestone | Outcome | Status | Plan |
 |---|---|---|---|---|
 | 1 | Shell and module contract | Perch runs as a menu bar agent, shows a notch on every chosen display, expands and collapses, hosts a placeholder module; settings can enable, disable and reorder modules | complete | `.claude/plans/perch.plan.md` |
-| 2 | Pomodoro | A focus timer runs from the notch, remaining time visible when collapsed | in-progress | — |
+| 2 | Pomodoro | A focus timer runs from the notch, remaining time visible when collapsed | complete (off by default; user finds it low value) | — |
 | 3 | System monitor | CPU, memory and disk usage visible at a glance | pending | — |
 | 4 | Shelf | Files can be dropped on the notch and dragged out later, surviving a restart | pending | — |
 | 5 | Calendar | Today's and upcoming events with a next-event countdown, or a clear fallback if access is denied | pending | — |
 | 6 | Tasks | Tasks can be added, completed, deleted and stay in step with Reminders | pending | — |
-| 7 | Media | Apple Music and Spotify playback shown and controllable from the notch | pending | — |
+| 7 | Media | Apple Music and Spotify playback shown and controllable from the notch | in-progress (built; awaiting on-screen check) | — |
 | 8 | Release 1 polish and docs | Appearance options, hide from screen capture, Launch at Login, README, pass against every metric | pending | — |
 | 9 | Two-week trial | The user runs Release 1 daily; hypothesis confirmed or scope rethought | pending | — |
 | 10 | Release 2 | Local modules, one at a time, in an order the user picks | pending | — |
@@ -114,6 +114,15 @@ Quality bar
 | 12 | Release 4 | Deep system integration, each item individually approved after its risk is validated | pending | — |
 
 Order rationale: permission-free modules first so the shell is proven early; within Release 1, Media last because it carries the most platform risk. Anything needing the network, a private API or the Accessibility permission is held to later releases so the core is never blocked by it.
+
+## Priority change (2026-12-20)
+After trying Release 1 so far, the user named the features that matter most:
+1. **Spotify integration** (the Media module) — built next, ahead of System monitor, Shelf, Calendar and Tasks.
+2. **Window management** (window snap) — pulled forward from Release 4 to follow Media directly. It needs the Accessibility permission, which is a public API.
+
+Pomodoro is kept but off by default. Remaining Release 1 modules (System monitor, Shelf, Calendar, Tasks) follow window management unless the user reorders again.
+
+Spotify artwork is the one exception to "no network calls" in Release 1: Spotify exposes artwork only as a web address, so showing it is an opt-in setting, off by default, limited to Spotify's image hosts.
 
 ## Open Questions
 - [ ] Is the phasing right, or should any Release 2 to 4 item be pulled into Release 1? (Each one delays the two-week trial.)

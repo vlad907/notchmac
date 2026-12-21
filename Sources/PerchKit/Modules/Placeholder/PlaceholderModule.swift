@@ -10,7 +10,8 @@ final class PlaceholderModule: NotchModule {
         id: "welcome",
         title: "Welcome",
         systemImage: "sparkles",
-        summary: "A placeholder that proves the module system works."
+        summary: "A placeholder that proves the module system works.",
+        enabledByDefault: false
     )
 
     private let model: PlaceholderViewModel

@@ -8,7 +8,8 @@ final class PomodoroModule: NotchModule {
         id: "pomodoro",
         title: "Pomodoro",
         systemImage: "timer",
-        summary: "Focus timer with work and break cycles."
+        summary: "Focus timer with work and break cycles.",
+        enabledByDefault: false
     )
 
     private let model: PomodoroViewModel
