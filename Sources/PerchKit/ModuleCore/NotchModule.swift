@@ -63,6 +63,31 @@ public struct LiveActivity: Identifiable {
     }
 }
 
+/// Something a module shows in the notch on its own initiative, outside the
+/// normal collapsed/expanded states: for example layout tiles while a window is
+/// being dragged. It appears below the notch at `contentSize`.
+public struct NotchOverlay {
+    public let id: String
+    public var contentSize: CGSize
+    public var view: AnyView
+
+    public init<Content: View>(id: String, contentSize: CGSize, @ViewBuilder content: () -> Content) {
+        self.id = id
+        self.contentSize = contentSize
+        self.view = AnyView(content())
+    }
+}
+
+/// Implemented by the shell. Modules reach it through `ModuleContext.overlays`.
+@MainActor
+public protocol NotchOverlayPresenting: AnyObject {
+    /// Shows `overlay` in the notch of the display that contains `point`
+    /// (global AppKit coordinates). Returns where the overlay's content sits on
+    /// screen, or `nil` if Perch has no notch on that display.
+    func presentOverlay(_ overlay: NotchOverlay, at point: CGPoint) -> CGRect?
+    func dismissOverlay(id: String)
+}
+
 /// A module's private slice of `UserDefaults`. Keys are prefixed with the
 /// module id, so modules cannot collide with each other or with the shell.
 public struct ModuleDefaults {
@@ -104,6 +129,8 @@ public final class ModuleContext {
     public let scheduler: Scheduling
     /// The current time. Injected so time-based logic can be tested.
     public let now: () -> Date
+    /// Shows module-driven overlays in the notch. `nil` when there is no shell (tests).
+    public private(set) weak var overlays: NotchOverlayPresenting?
 
     private let liveActivitySink: (LiveActivity?) -> Void
 
@@ -113,9 +140,11 @@ public final class ModuleContext {
         storageDirectory: URL,
         scheduler: Scheduling,
         now: @escaping () -> Date = Date.init,
+        overlays: NotchOverlayPresenting? = nil,
         liveActivitySink: @escaping (LiveActivity?) -> Void
     ) {
         self.now = now
+        self.overlays = overlays
         self.moduleID = moduleID
         self.defaults = ModuleDefaults(store: defaults, moduleID: moduleID)
         self.storageDirectory = storageDirectory

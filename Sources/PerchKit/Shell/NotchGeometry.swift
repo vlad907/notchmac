@@ -95,6 +95,27 @@ public enum NotchGeometry {
         return CGSize(width: width, height: notchHeight + content.height)
     }
 
+    public static let overlayHorizontalInset: CGFloat = 22
+    public static let overlayTopGap: CGFloat = 6
+    public static let overlayBottomInset: CGFloat = 14
+
+    /// Size of the panel that shows a module overlay of `content` size below the notch.
+    public static func overlayPanelSize(content: CGSize, notchHeight: CGFloat, screenWidth: CGFloat) -> CGSize {
+        let width = min(content.width + overlayHorizontalInset * 2, screenWidth)
+        return CGSize(width: max(0, width), height: notchHeight + overlayTopGap + content.height + overlayBottomInset)
+    }
+
+    /// Where an overlay's content sits on screen (global AppKit coordinates),
+    /// given the frame of the panel showing it.
+    public static func overlayContentRect(panelFrame: CGRect, content: CGSize, notchHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: panelFrame.midX - content.width / 2,
+            y: panelFrame.maxY - notchHeight - overlayTopGap - content.height,
+            width: content.width,
+            height: content.height
+        )
+    }
+
     /// Window frame for a panel of `size`: flush with the top of the screen,
     /// centred on the notch, and kept inside the screen horizontally.
     public static func panelFrame(size: CGSize, layout: NotchLayout, screenFrame: CGRect) -> CGRect {

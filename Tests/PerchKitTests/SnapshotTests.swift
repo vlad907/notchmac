@@ -14,7 +14,7 @@ struct SnapshotTests {
         fileURLWithPath: ProcessInfo.processInfo.environment["PERCH_SNAPSHOT_DIR"] ?? NSTemporaryDirectory()
     )
 
-    private func render(_ name: String, size: CGSize, expanded: Bool, notch: CGSize) async throws {
+    private func render(_ name: String, size: CGSize, expanded: Bool, notch: CGSize, tiles: Bool = false) async throws {
         let suiteName = "perch.snapshots.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -50,6 +50,15 @@ struct SnapshotTests {
             hasHardwareNotch: true
         )
         if expanded { viewModel.activate() }
+        if tiles {
+            let content = SnapGeometry.contentSize(count: SnapLayout.all.count)
+            viewModel.metrics.overlaySize = NotchGeometry.overlayPanelSize(content: content, notchHeight: notch.height, screenWidth: 1512)
+            viewModel.showOverlay(NotchOverlay(id: "windows", contentSize: content) {
+                SnapTileGrid(layouts: SnapLayout.all) { layout in
+                    SnapTileIcon(layout: layout, highlighted: layout.id == "right-half")
+                }
+            })
+        }
 
         let root = NotchRootView(
             viewModel: viewModel,
@@ -82,5 +91,9 @@ struct SnapshotTests {
 
     @Test func expandedPanel() async throws {
         try await render("expanded", size: CGSize(width: 640, height: 260), expanded: true, notch: CGSize(width: 186, height: 38))
+    }
+
+    @Test func snapTiles() async throws {
+        try await render("tiles", size: CGSize(width: 560, height: 200), expanded: false, notch: CGSize(width: 186, height: 38), tiles: true)
     }
 }

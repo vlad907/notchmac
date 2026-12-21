@@ -10,17 +10,24 @@ struct NotchRootView: View {
 
     var body: some View {
         let metrics = viewModel.metrics
+        let overlay = viewModel.overlay
         let expanded = viewModel.isExpanded
-        let size = expanded ? metrics.expandedSize : metrics.collapsedSize
+        let large = expanded || overlay != nil
+        let size = overlay != nil ? metrics.overlaySize : (expanded ? metrics.expandedSize : metrics.collapsedSize)
         let outline = NotchShape(
-            topRadius: expanded ? DesignTokens.expandedTopRadius : DesignTokens.collapsedTopRadius,
-            bottomRadius: expanded ? DesignTokens.expandedBottomRadius : DesignTokens.collapsedBottomRadius
+            topRadius: large ? DesignTokens.expandedTopRadius : DesignTokens.collapsedTopRadius,
+            bottomRadius: large ? DesignTokens.expandedBottomRadius : DesignTokens.collapsedBottomRadius
         )
 
         ZStack(alignment: .top) {
             outline.fill(DesignTokens.body)
 
-            if expanded {
+            if let overlay {
+                overlay.view
+                    .frame(width: overlay.contentSize.width, height: overlay.contentSize.height)
+                    .padding(.top, metrics.notchSize.height + NotchGeometry.overlayTopGap)
+                    .transition(.opacity)
+            } else if expanded {
                 ExpandedPanel(
                     viewModel: viewModel,
                     modules: modules,
@@ -39,7 +46,7 @@ struct NotchRootView: View {
         .clipShape(outline)
         .contentShape(Rectangle())
         .onTapGesture {
-            if !expanded { viewModel.activate() }
+            if !expanded, overlay == nil { viewModel.activate() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.perchAccent, settings.accent.color)

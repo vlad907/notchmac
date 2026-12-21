@@ -82,11 +82,34 @@ final class NotchWindowController {
         panel.close()
     }
 
+    /// Shows a module overlay in this notch and returns where its content sits on screen.
+    func presentOverlay(_ overlay: NotchOverlay) -> CGRect {
+        let notchHeight = layout.notchRect.height
+        let size = NotchGeometry.overlayPanelSize(
+            content: overlay.contentSize,
+            notchHeight: notchHeight,
+            screenWidth: screenMetrics.frame.width
+        )
+        viewModel.metrics.overlaySize = size
+        let panelFrame = frame(for: size)
+        panel.setFrame(panelFrame, display: true)
+        viewModel.showOverlay(overlay)
+        return NotchGeometry.overlayContentRect(
+            panelFrame: panelFrame,
+            content: overlay.contentSize,
+            notchHeight: notchHeight
+        )
+    }
+
+    func dismissOverlay(id: String) {
+        viewModel.hideOverlay(id: id)
+    }
+
     func setHasLiveActivity(_ value: Bool) {
         guard value != hasLiveActivity else { return }
         hasLiveActivity = value
         withAnimation(DesignTokens.spring) { recomputeMetrics() }
-        if !viewModel.isExpanded { applyFrame() }
+        if !viewModel.isExpanded, viewModel.overlay == nil { applyFrame() }
     }
 
     // MARK: - Setup
@@ -154,6 +177,8 @@ final class NotchWindowController {
 
     private func recomputeMetrics() {
         let notch = layout.notchRect.size
+        let overlaySize = viewModel.metrics.overlaySize
+        defer { viewModel.metrics.overlaySize = overlaySize }
         viewModel.metrics = NotchMetrics(
             notchSize: notch,
             collapsedSize: NotchGeometry.collapsedSize(
@@ -180,7 +205,12 @@ final class NotchWindowController {
     /// shape always reach whatever is underneath.
     private func applyFrame() {
         let metrics = viewModel.metrics
-        let size = viewModel.isExpanded ? metrics.expandedSize : metrics.collapsedSize
+        let size: CGSize
+        if viewModel.overlay != nil {
+            size = metrics.overlaySize
+        } else {
+            size = viewModel.isExpanded ? metrics.expandedSize : metrics.collapsedSize
+        }
         panel.setFrame(frame(for: size), display: true)
     }
 

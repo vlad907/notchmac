@@ -7,6 +7,8 @@ public struct NotchMetrics: Equatable {
     public var collapsedSize: CGSize
     public var expandedSize: CGSize
     public var hasHardwareNotch: Bool
+    /// Size of the panel while a module overlay is showing.
+    public var overlaySize: CGSize = .zero
 
     public static let zero = NotchMetrics(
         notchSize: .zero,
@@ -36,6 +38,8 @@ public final class NotchViewModel: ObservableObject {
     @Published public private(set) var isExpanded = false
     @Published public var metrics: NotchMetrics = .zero
     @Published public var selectedModuleID: String?
+    /// A module-driven overlay; while set it replaces the strip and the panel.
+    @Published public private(set) var overlay: NotchOverlay?
 
     public var expandOnHover = true
     public var willExpand: (() -> Void)?
@@ -44,6 +48,7 @@ public final class NotchViewModel: ObservableObject {
     private let scheduler: Scheduling
     private let timing: Timing
     private var isHovering = false
+    private var hoverSuppressed = false
     private var lockCount = 0
     private var pending: ScheduledTask?
     private var settle: ScheduledTask?
@@ -56,7 +61,9 @@ public final class NotchViewModel: ObservableObject {
     public func pointerEntered() {
         isHovering = true
         cancelPending()
-        guard !isExpanded, expandOnHover else { return }
+        // An overlay means something else is going on (a window drag); do not
+        // open the panel underneath it.
+        guard !isExpanded, expandOnHover, overlay == nil, !hoverSuppressed else { return }
         pending = scheduler.schedule(after: timing.hoverDwell) { [weak self] in
             self?.setExpanded(true)
         }
@@ -64,6 +71,7 @@ public final class NotchViewModel: ObservableObject {
 
     public func pointerExited() {
         isHovering = false
+        hoverSuppressed = false
         cancelPending()
         scheduleCollapseIfIdle()
     }
@@ -89,6 +97,27 @@ public final class NotchViewModel: ObservableObject {
         lockCount = max(0, lockCount - 1)
         if lockCount == 0, !isHovering {
             scheduleCollapseIfIdle()
+        }
+    }
+
+    /// Shows a module overlay. The window controller sizes the window first.
+    public func showOverlay(_ overlay: NotchOverlay) {
+        settle?.cancel()
+        settle = nil
+        withAnimation(DesignTokens.spring) { self.overlay = overlay }
+    }
+
+    public func hideOverlay(id: String) {
+        guard overlay?.id == id else { return }
+        withAnimation(DesignTokens.spring) { overlay = nil }
+        // The pointer is usually still over the notch when a drag ends there;
+        // that must not open the panel.
+        hoverSuppressed = true
+        settle?.cancel()
+        settle = scheduler.schedule(after: timing.collapseSettle) { [weak self] in
+            guard let self, self.overlay == nil else { return }
+            self.hoverSuppressed = false
+            self.didCollapse?()
         }
     }
 

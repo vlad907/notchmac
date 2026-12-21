@@ -78,6 +78,7 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak screenManager] in screenManager?.setHasLiveActivity($0) }
             .store(in: &cancellables)
 
+        modules.overlayPresenter = screenManager
         screenManager.start()
         modules.start()
         installStatusItem()

@@ -120,6 +120,8 @@ After trying Release 1 so far, the user named the features that matter most:
 1. **Spotify integration** (the Media module) — built next, ahead of System monitor, Shelf, Calendar and Tasks.
 2. **Window management** (window snap) — pulled forward from Release 4 to follow Media directly. It needs the Accessibility permission, which is a public API.
 
+Window snap was built on 2026-12-20 (drag a window toward the notch for layout tiles, or pick a layout in the Windows tab); awaiting an on-screen check.
+
 Pomodoro is kept but off by default. Remaining Release 1 modules (System monitor, Shelf, Calendar, Tasks) follow window management unless the user reorders again.
 
 Spotify artwork is the one exception to "no network calls" in Release 1: Spotify exposes artwork only as a web address, so showing it is an opt-in setting, off by default, limited to Spotify's image hosts.

@@ -2,7 +2,7 @@
 
 A modular productivity hub that lives in the notch area of the Mac screen. Menu bar agent, no Dock icon, all data local.
 
-Status: shell, module system, Media (Spotify and Apple Music) and Pomodoro are built. Window management is next. Requirements are in [.claude/prds/perch.prd.md](.claude/prds/perch.prd.md), the plan in [.claude/plans/perch.plan.md](.claude/plans/perch.plan.md).
+Status: shell, module system, Media (Spotify and Apple Music), Windows (snapping) and Pomodoro are built. Requirements are in [.claude/prds/perch.prd.md](.claude/prds/perch.prd.md), the plan in [.claude/plans/perch.plan.md](.claude/plans/perch.plan.md).
 
 ## Requirements
 

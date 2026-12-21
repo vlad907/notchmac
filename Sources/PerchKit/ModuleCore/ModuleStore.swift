@@ -18,6 +18,8 @@ public final class ModuleStore: ObservableObject {
 
     /// Receives each module's live activity (or `nil` when it has none).
     public var liveActivityHandler: ((String, LiveActivity?) -> Void)?
+    /// The shell's overlay presenter, handed to each module through its context.
+    public weak var overlayPresenter: NotchOverlayPresenting?
 
     private let types: [String: any NotchModule.Type]
     private let defaults: UserDefaults
@@ -146,6 +148,7 @@ public final class ModuleStore: ObservableObject {
             defaults: defaults,
             storageDirectory: storageRoot.appendingPathComponent(id, isDirectory: true),
             scheduler: scheduler,
+            overlays: overlayPresenter,
             liveActivitySink: { [weak self] activity in
                 // Ignore anything a module posts after it has been disabled.
                 guard let self, self.instances[id] != nil else { return }
@@ -162,6 +165,7 @@ public final class ModuleStore: ObservableObject {
         module.deactivate()
         instances[id] = nil
         liveActivityHandler?(id, nil)
+        overlayPresenter?.dismissOverlay(id: id)
     }
 
     private func persist() {

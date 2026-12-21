@@ -5,6 +5,7 @@
 public enum ModuleRegistry {
     public static let all: [any NotchModule.Type] = [
         MediaModule.self,
+        WindowSnapModule.self,
         PomodoroModule.self,
         PlaceholderModule.self,
     ]
