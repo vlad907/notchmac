@@ -1,0 +1,159 @@
+import SwiftUI
+
+/// A system permission a module may need. Listed in the descriptor so Settings
+/// can show it; the module itself asks, and only when it is first enabled.
+public enum ModulePermission: String, CaseIterable, Sendable {
+    case calendar, reminders, automation, accessibility, location, bluetooth
+
+    public var title: String { rawValue.capitalized }
+}
+
+/// Static facts about a module, available without creating it.
+public struct ModuleDescriptor: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    /// SF Symbol name.
+    public let systemImage: String
+    public let summary: String
+    public var permissions: [ModulePermission]
+    public var usesNetwork: Bool
+    public var enabledByDefault: Bool
+
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        summary: String,
+        permissions: [ModulePermission] = [],
+        usesNetwork: Bool = false,
+        enabledByDefault: Bool = true
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.summary = summary
+        self.permissions = permissions
+        self.usesNetwork = usesNetwork
+        self.enabledByDefault = enabledByDefault
+    }
+}
+
+/// What a module shows in the collapsed strip: one small view on each side of
+/// the notch. Higher `priority` pre-empts the normal rotation; `expiresAfter`
+/// makes it transient (for a later HUD or notice).
+public struct LiveActivity: Identifiable {
+    public let id: String
+    public var priority: Int
+    public var expiresAfter: TimeInterval?
+    public var leading: AnyView
+    public var trailing: AnyView
+
+    public init<Leading: View, Trailing: View>(
+        id: String,
+        priority: Int = 0,
+        expiresAfter: TimeInterval? = nil,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.id = id
+        self.priority = priority
+        self.expiresAfter = expiresAfter
+        self.leading = AnyView(leading())
+        self.trailing = AnyView(trailing())
+    }
+}
+
+/// A module's private slice of `UserDefaults`. Keys are prefixed with the
+/// module id, so modules cannot collide with each other or with the shell.
+public struct ModuleDefaults {
+    let store: UserDefaults
+    let moduleID: String
+
+    public func key(_ name: String) -> String { "module.\(moduleID).\(name)" }
+
+    public func bool(_ name: String, default fallback: Bool) -> Bool {
+        store.object(forKey: key(name)) as? Bool ?? fallback
+    }
+
+    public func double(_ name: String, default fallback: Double) -> Double {
+        store.object(forKey: key(name)) as? Double ?? fallback
+    }
+
+    public func string(_ name: String, default fallback: String) -> String {
+        store.string(forKey: key(name)) ?? fallback
+    }
+
+    public func data(_ name: String) -> Data? {
+        store.data(forKey: key(name))
+    }
+
+    public func set(_ value: Any?, for name: String) {
+        store.set(value, forKey: key(name))
+    }
+}
+
+/// Everything a module gets from the app. Modules never reach for globals or
+/// for each other; this keeps them independent and unit-testable.
+@MainActor
+public final class ModuleContext {
+    public let moduleID: String
+    public let defaults: ModuleDefaults
+    /// A folder under Application Support for this module's files. Not created
+    /// until `ensureStorageDirectory()` is called.
+    public let storageDirectory: URL
+    public let scheduler: Scheduling
+
+    private let liveActivitySink: (LiveActivity?) -> Void
+
+    init(
+        moduleID: String,
+        defaults: UserDefaults,
+        storageDirectory: URL,
+        scheduler: Scheduling,
+        liveActivitySink: @escaping (LiveActivity?) -> Void
+    ) {
+        self.moduleID = moduleID
+        self.defaults = ModuleDefaults(store: defaults, moduleID: moduleID)
+        self.storageDirectory = storageDirectory
+        self.scheduler = scheduler
+        self.liveActivitySink = liveActivitySink
+    }
+
+    /// Shows, replaces or (with `nil`) removes this module's item in the
+    /// collapsed strip. Call from `activate()` or later, not from `init`.
+    public func setLiveActivity(_ activity: LiveActivity?) {
+        liveActivitySink(activity)
+    }
+
+    @discardableResult
+    public func ensureStorageDirectory() throws -> URL {
+        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        return storageDirectory
+    }
+}
+
+/// The contract every module implements.
+///
+/// Lifecycle: an instance exists only while the module is enabled. The store
+/// creates it, calls `activate()`, and on disable calls `deactivate()` and
+/// releases it. `deactivate()` must stop every timer, observer and task the
+/// module started.
+@MainActor
+public protocol NotchModule: AnyObject {
+    static var descriptor: ModuleDescriptor { get }
+
+    init(context: ModuleContext)
+
+    func activate()
+    func deactivate()
+
+    /// The module's main view, shown in the expanded panel.
+    func makeExpandedView() -> AnyView
+
+    /// The module's pane in Settings, if it has options.
+    func makeSettingsView() -> AnyView?
+}
+
+public extension NotchModule {
+    func makeSettingsView() -> AnyView? { nil }
+}
