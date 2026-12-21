@@ -96,4 +96,62 @@ struct SnapshotTests {
     @Test func snapTiles() async throws {
         try await render("tiles", size: CGSize(width: 560, height: 200), expanded: false, notch: CGSize(width: 186, height: 38), tiles: true)
     }
+
+    @Test func mediaPlayer() async throws {
+        // Artwork: a plain teal square, handed over the way Apple Music does it.
+        let art = NSImage(size: CGSize(width: 64, height: 64), flipped: false) { rect in
+            NSColor(srgbRed: 0.1, green: 0.55, blue: 0.6, alpha: 1).setFill()
+            rect.fill()
+            NSColor(srgbRed: 0.95, green: 0.8, blue: 0.3, alpha: 1).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 16, dy: 16)).fill()
+            return true
+        }
+        let png = try #require(art.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) })
+        let sep = "\u{1F}"
+        let scripts = FakeScriptRunner()
+        await scripts.reply(
+            to: "tell application \"Music\"",
+            with: .success(text: ["playing", "Harbour Lights", "The Night Ferries", "Crossing", "", "74", "215", "true", "false"].joined(separator: sep), data: Data())
+        )
+        await scripts.reply(to: "data of artwork", with: .success(text: "", data: png))
+
+        let suiteName = "perch.snapshots.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let context = ModuleContext(
+            moduleID: "media",
+            defaults: defaults,
+            storageDirectory: URL(fileURLWithPath: NSTemporaryDirectory()),
+            scheduler: MainScheduler(),
+            liveActivitySink: { _ in }
+        )
+        let model = MediaViewModel(
+            context: context,
+            scripts: scripts,
+            notifications: FakeMediaNotifications(),
+            isRunning: { $0 == .music },
+            download: { _ in nil }
+        )
+        model.activate()
+        await model.refresh()
+        await model.artworkTask?.value
+
+        let view = MediaView(model: model)
+            .padding(DesignTokens.padding)
+            .frame(width: 488, height: 170)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(DesignTokens.surface))
+            .padding(16)
+            .background(Color.black)
+        let host = NSHostingView(rootView: view)
+        host.frame = CGRect(x: 0, y: 0, width: 520, height: 202)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(500))
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appendingPathComponent("media.png"))
+    }
 }

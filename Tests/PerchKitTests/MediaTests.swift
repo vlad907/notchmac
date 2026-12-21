@@ -105,6 +105,11 @@ final class FakeMediaNotifications: MediaNotificationSource {
         var running: Set<MediaPlayer> = [.spotify]
     }
 
+    @MainActor
+    final class Clock {
+        var now = Date(timeIntervalSinceReferenceDate: 1_000)
+    }
+
     actor Downloads {
         private(set) var urls: [URL] = []
         func record(_ url: URL) { urls.append(url) }
@@ -117,6 +122,8 @@ final class FakeMediaNotifications: MediaNotificationSource {
     private let recorder = Recorder()
     private let downloads = Downloads()
     private let sep = "\u{1F}"
+    private let clock = Clock()
+    private let scheduler = ManualScheduler()
 
     private let playing: [AnyHashable: Any] = [
         "Player State": "Playing", "Name": "Song", "Artist": "Band", "Album": "Record",
@@ -130,11 +137,13 @@ final class FakeMediaNotifications: MediaNotificationSource {
     private func makeModel() -> MediaViewModel {
         let recorder = recorder
         let downloads = downloads
+        let clock = clock
         let context = ModuleContext(
             moduleID: "media",
             defaults: defaults,
             storageDirectory: URL(fileURLWithPath: NSTemporaryDirectory()),
-            scheduler: ManualScheduler(),
+            scheduler: scheduler,
+            now: { clock.now },
             liveActivitySink: { recorder.liveActivities.append($0 != nil) }
         )
         return MediaViewModel(
@@ -245,6 +254,7 @@ final class FakeMediaNotifications: MediaNotificationSource {
     @Test func spotifyArtworkIsNotDownloadedUnlessTurnedOn() async {
         await scripts.reply(to: "tell application \"Spotify\"", with: spotifyReply())
         let model = makeModel()
+        model.loadsRemoteArtwork = false
         model.activate()
         await model.refresh()
         await model.artworkTask?.value
@@ -303,5 +313,134 @@ final class FakeMediaNotifications: MediaNotificationSource {
         model.handleNotification(playing, from: .spotify)
         await model.send(.next)
         #expect(recorder.liveActivities.count == posts)
+    }
+
+    // MARK: - Position, seeking, shuffle and repeat
+
+    private func fullReply(_ state: String, position: String, shuffle: String = "false", repeating: String = "true") -> ScriptOutcome {
+        .success(
+            text: [state, "Song", "Band", "Record", "", position, "200000", shuffle, repeating].joined(separator: sep),
+            data: Data()
+        )
+    }
+
+    @Test func positionAdvancesWhilePlayingAndHoldsWhilePaused() {
+        let model = makeModel()
+        model.activate()
+        var info = playing
+        info["Playback Position"] = 30.0
+        info["Duration"] = 200_000
+        notifications.post(.spotify, info)
+        #expect(model.track?.duration == 200)
+        #expect(model.position(at: clock.now) == 30)
+        #expect(model.position(at: clock.now.addingTimeInterval(12)) == 42)
+        #expect(model.position(at: clock.now.addingTimeInterval(500)) == 200)
+
+        // Paused 12 seconds later, with no position in the notification.
+        clock.now += 12
+        notifications.post(.spotify, ["Player State": "Paused", "Name": "Song", "Artist": "Band", "Album": "Record"])
+        #expect(model.track?.duration == 200)
+        #expect(model.position(at: clock.now.addingTimeInterval(60)) == 42)
+    }
+
+    @Test func aNewTrackStartsFromTheBeginning() {
+        let model = makeModel()
+        model.activate()
+        var info = playing
+        info["Playback Position"] = 90.0
+        notifications.post(.spotify, info)
+        clock.now += 5
+        notifications.post(.music, ["Player State": "Playing", "Name": "Other", "Total Time": 180_000])
+        #expect(model.position(at: clock.now.addingTimeInterval(3)) == 3)
+        #expect(model.track?.duration == 180)
+    }
+
+    @Test func askingThePlayerFillsInPositionShuffleAndRepeat() async {
+        await scripts.reply(to: "tell application \"Spotify\"", with: fullReply("playing", position: "61,5", shuffle: "true", repeating: "false"))
+        let model = makeModel()
+        model.activate()
+        await model.refresh()
+        #expect(model.position(at: clock.now) == 61.5)
+        #expect(model.track?.duration == 200)
+        #expect(model.shuffle == true)
+        #expect(model.repeating == false)
+    }
+
+    @Test func seekingMovesThePositionAtOnceAndTellsThePlayer() async {
+        await scripts.reply(to: "set player position", with: .success(text: "", data: Data()))
+        let model = makeModel()
+        model.activate()
+        var info = playing
+        info["Duration"] = 200_000
+        notifications.post(.spotify, info)
+
+        await model.seek(toFraction: 0.25)
+        #expect(model.position(at: clock.now) == 50)
+        #expect(await scripts.sources == ["tell application \"Spotify\" to set player position to 50.00"])
+
+        await model.seek(toFraction: 7)
+        #expect(model.position(at: clock.now) == 200)
+    }
+
+    @Test func seekingNeedsAKnownLength() async {
+        let model = makeModel()
+        model.activate()
+        notifications.post(.spotify, playing)
+        await model.seek(toFraction: 0.5)
+        #expect(await scripts.sources.isEmpty)
+    }
+
+    @Test func shuffleAndRepeatToggleAndThenConfirmWithThePlayer() async {
+        await scripts.reply(to: "tell application \"Spotify\"", with: fullReply("playing", position: "5", shuffle: "false", repeating: "false"))
+        await scripts.reply(to: "set shuffling", with: .success(text: "", data: Data()))
+        let model = makeModel()
+        model.loadsRemoteArtwork = false
+        model.activate()
+        await model.refresh()
+        #expect(model.shuffle == false)
+
+        await model.send(.toggleShuffle)
+        #expect(model.shuffle == true)
+        #expect(await scripts.sources.last == "tell application \"Spotify\" to set shuffling to not shuffling")
+
+        // The player has the last word.
+        scheduler.advance(by: 1)
+        await model.refreshTask?.value
+        #expect(model.shuffle == false)
+    }
+
+    @Test func afterANotificationItAsksThePlayerOnlyOnceAllowed() async {
+        let model = makeModel()
+        model.loadsRemoteArtwork = false
+        model.activate()
+        notifications.post(.spotify, playing)
+        scheduler.advance(by: 1)
+        #expect(await scripts.sources.isEmpty)
+
+        await scripts.reply(to: "tell application \"Spotify\"", with: fullReply("playing", position: "10"))
+        await model.refresh()
+        let asked = await scripts.sources.count
+        notifications.post(.spotify, playing)
+        notifications.post(.spotify, playing)
+        scheduler.advance(by: 1)
+        await model.refreshTask?.value
+        #expect(await scripts.sources.count == asked + 1)
+    }
+
+    @Test func scriptsForSeekingAndToggles() {
+        #expect(MediaScripts.seek(.music, to: 12.5) == "tell application \"Music\" to set player position to 12.50")
+        #expect(MediaScripts.seek(.spotify, to: -3) == "tell application \"Spotify\" to set player position to 0.00")
+        #expect(MediaScripts.command(.toggleShuffle, .music).contains("shuffle enabled"))
+        #expect(MediaScripts.command(.toggleRepeat, .music).contains("song repeat"))
+        #expect(MediaScripts.command(.toggleRepeat, .spotify) == "tell application \"Spotify\" to set repeating to not repeating")
+    }
+
+    @Test func clockAndFractionFormatting() {
+        #expect(MediaProgressBar.clock(187.9) == "3:07")
+        #expect(MediaProgressBar.clock(5, prefix: "-") == "-0:05")
+        #expect(MediaProgressBar.clock(nil) == "--:--")
+        #expect(MediaProgressBar.fraction(position: 50, duration: 200) == 0.25)
+        #expect(MediaProgressBar.fraction(position: 500, duration: 200) == 1)
+        #expect(MediaProgressBar.fraction(position: nil, duration: 200) == 0)
     }
 }

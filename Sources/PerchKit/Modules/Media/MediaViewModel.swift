@@ -16,6 +16,13 @@ final class MediaViewModel: ObservableObject {
     @Published private(set) var track: MediaTrack?
     @Published private(set) var artworkData: Data?
     @Published private(set) var access: Access
+    /// A known playback position and when it was known; the view extrapolates from it.
+    @Published private(set) var anchor: PositionAnchor?
+    /// `nil` until the player has been asked.
+    @Published private(set) var shuffle: Bool?
+    @Published private(set) var repeating: Bool?
+    /// A colour taken from the artwork, for the panel's background.
+    @Published private(set) var tint: NSColor?
     /// Spotify only offers artwork as a web address, so showing it needs the network.
     @Published var loadsRemoteArtwork: Bool {
         didSet {
@@ -31,6 +38,14 @@ final class MediaViewModel: ObservableObject {
     private(set) var artworkImage: NSImage?
     private(set) var refreshTask: Task<Void, Never>?
     private(set) var artworkTask: Task<Void, Never>?
+    private var followUp: ScheduledTask?
+
+    struct PositionAnchor: Equatable {
+        var position: TimeInterval
+        var at: Date
+    }
+
+    static let followUpDelay: TimeInterval = 0.3
 
     private let context: ModuleContext
     private let scripts: ScriptRunning
@@ -54,7 +69,7 @@ final class MediaViewModel: ObservableObject {
         self.isRunning = isRunning
         self.download = download
         access = Access(rawValue: context.defaults.string("access", default: "")) ?? .notRequested
-        loadsRemoteArtwork = context.defaults.bool("loadsRemoteArtwork", default: false)
+        loadsRemoteArtwork = context.defaults.bool("loadsRemoteArtwork", default: true)
     }
 
     // MARK: - Module lifecycle
@@ -78,6 +93,8 @@ final class MediaViewModel: ObservableObject {
         isActive = false
         tokens.forEach { $0.cancel() }
         tokens = []
+        followUp?.cancel()
+        followUp = nil
         refreshTask?.cancel()
         artworkTask?.cancel()
         refreshTask = nil
@@ -89,7 +106,13 @@ final class MediaViewModel: ObservableObject {
 
     func handleNotification(_ info: [AnyHashable: Any], from player: MediaPlayer) {
         guard isActive else { return }
-        apply(MediaParsing.track(fromNotification: info, player: player), from: player)
+        apply(
+            MediaParsing.track(fromNotification: info, player: player),
+            position: MediaParsing.position(fromNotification: info),
+            from: player
+        )
+        // The notification says little; once allowed, ask the player for the rest.
+        if access == .granted { scheduleFollowUp() }
     }
 
     /// Asks every running player what it is doing. The first call makes macOS
@@ -107,9 +130,13 @@ final class MediaViewModel: ObservableObject {
                 setAccess(.granted)
                 if let parsed = MediaParsing.track(fromScript: text, player: player) {
                     remoteArtwork[parsed.track.key] = parsed.artworkURL
-                    apply(parsed.track, from: player)
+                    apply(parsed.track, position: parsed.position, from: player)
+                    if track?.player == player {
+                        shuffle = parsed.shuffle
+                        repeating = parsed.repeating
+                    }
                 } else {
-                    apply(nil, from: player)
+                    apply(nil, position: nil, from: player)
                 }
             }
         }
@@ -120,21 +147,74 @@ final class MediaViewModel: ObservableObject {
         let outcome = await scripts.run(MediaScripts.command(command, player))
         guard isActive else { return }
         switch outcome {
+        case .denied:
+            setAccess(.denied)
+        case .success:
+            setAccess(.granted)
+            if command == .toggleShuffle { shuffle?.toggle() }
+            if command == .toggleRepeat { repeating?.toggle() }
+            scheduleFollowUp()
+        case .failed:
+            break
+        }
+    }
+
+    /// Jumps to a point in the current track, given as a fraction of its length.
+    func seek(toFraction fraction: Double) async {
+        guard isActive, let track, let duration = track.duration else { return }
+        let seconds = min(max(0, fraction), 1) * duration
+        anchor = PositionAnchor(position: seconds, at: context.now())
+        let outcome = await scripts.run(MediaScripts.seek(track.player, to: seconds))
+        guard isActive else { return }
+        switch outcome {
         case .denied: setAccess(.denied)
         case .success: setAccess(.granted)
         case .failed: break
         }
     }
 
+    /// Where playback is at `date`, in seconds.
+    func position(at date: Date) -> TimeInterval? {
+        guard let anchor, let track else { return nil }
+        var value = anchor.position
+        if track.isPlaying { value += date.timeIntervalSince(anchor.at) }
+        if let duration = track.duration { value = min(value, duration) }
+        return max(0, value)
+    }
+
+    private func scheduleFollowUp() {
+        followUp?.cancel()
+        followUp = context.scheduler.schedule(after: Self.followUpDelay) { [weak self] in
+            guard let self, self.isActive else { return }
+            self.followUp = nil
+            self.refreshTask = Task { [weak self] in await self?.refresh() }
+        }
+    }
+
     // MARK: - State
 
-    private func apply(_ parsed: MediaTrack?, from player: MediaPlayer) {
-        if let parsed {
+    private func apply(_ parsed: MediaTrack?, position: TimeInterval?, from player: MediaPlayer) {
+        if var parsed {
             // A paused player does not take over from one that is playing.
             if let current = track, current.player != player, current.isPlaying, !parsed.isPlaying {
                 return
             }
+            let now = context.now()
             let changed = track?.key != parsed.key
+            if parsed.duration == nil, !changed { parsed.duration = track?.duration }
+
+            if let position {
+                anchor = PositionAnchor(position: position, at: now)
+            } else if changed {
+                anchor = PositionAnchor(position: 0, at: now)
+            } else if track?.isPlaying != parsed.isPlaying {
+                // Paused or resumed: carry on from where playback had got to.
+                anchor = PositionAnchor(position: self.position(at: now) ?? 0, at: now)
+            }
+            if track?.player != player {
+                shuffle = nil
+                repeating = nil
+            }
             track = parsed
             if changed {
                 setArtwork(nil)
@@ -142,6 +222,9 @@ final class MediaViewModel: ObservableObject {
             }
         } else if track?.player == player {
             track = nil
+            anchor = nil
+            shuffle = nil
+            repeating = nil
             artworkTask?.cancel()
             setArtwork(nil)
         }
@@ -160,6 +243,7 @@ final class MediaViewModel: ObservableObject {
     private func setArtwork(_ data: Data?) {
         artworkData = data
         artworkImage = data.flatMap(NSImage.init(data:))
+        tint = artworkImage.flatMap(MediaColor.dominant)
     }
 
     // MARK: - Artwork

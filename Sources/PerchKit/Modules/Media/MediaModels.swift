@@ -35,7 +35,7 @@ public enum MediaPlayer: String, CaseIterable, Sendable {
 }
 
 public enum MediaCommand: String, Sendable {
-    case playPause, next, previous
+    case playPause, next, previous, toggleShuffle, toggleRepeat
 }
 
 public struct MediaTrack: Equatable, Sendable {
@@ -44,11 +44,22 @@ public struct MediaTrack: Equatable, Sendable {
     public var artist: String
     public var album: String
     public var isPlaying: Bool
+    /// Length in seconds, when the player reports it.
+    public var duration: TimeInterval? = nil
 
     /// Identifies a track regardless of where the information came from.
     public var key: String {
         [player.rawValue, title, artist, album].joined(separator: "\u{1F}")
     }
+}
+
+/// Everything a player says about itself when asked directly.
+public struct ScriptState: Equatable, Sendable {
+    public var track: MediaTrack
+    public var artworkURL: String?
+    public var position: TimeInterval?
+    public var shuffle: Bool?
+    public var repeating: Bool?
 }
 
 /// Turns what the players report into `MediaTrack` values. Pure, so it is tested directly.
@@ -64,25 +75,54 @@ public enum MediaParsing {
             title: title,
             artist: info["Artist"] as? String ?? "",
             album: info["Album"] as? String ?? "",
-            isPlaying: state == "playing"
+            isPlaying: state == "playing",
+            duration: milliseconds(info[player == .spotify ? "Duration" : "Total Time"])
         )
     }
 
+    /// Where playback is, in seconds. Only Spotify includes this in its notifications.
+    public static func position(fromNotification info: [AnyHashable: Any]) -> TimeInterval? {
+        guard let value = info["Playback Position"] as? NSNumber else { return nil }
+        return max(0, value.doubleValue)
+    }
+
+    private static func milliseconds(_ value: Any?) -> TimeInterval? {
+        guard let number = value as? NSNumber, number.doubleValue > 0 else { return nil }
+        return number.doubleValue / 1000
+    }
+
+    /// AppleScript writes numbers the way the user's region does, so "12,5" is possible.
+    static func number(_ text: String) -> Double? {
+        Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+    }
+
     /// Parses the reply of `MediaScripts.state`. Returns `nil` when playback has stopped.
-    public static func track(fromScript reply: String, player: MediaPlayer) -> (track: MediaTrack, artworkURL: String?)? {
+    public static func track(fromScript reply: String, player: MediaPlayer) -> ScriptState? {
         let fields = reply.components(separatedBy: separator)
         guard fields.count >= 4, !fields[1].isEmpty else { return nil }
         let state = fields[0].lowercased()
         guard state == "playing" || state == "paused" else { return nil }
+        func field(_ index: Int) -> String? {
+            fields.count > index && !fields[index].isEmpty ? fields[index] : nil
+        }
+        // Spotify reports a track's length in milliseconds, Music in seconds.
+        var duration = field(6).flatMap(number)
+        if player == .spotify, let value = duration { duration = value / 1000 }
         let track = MediaTrack(
             player: player,
             title: fields[1],
             artist: fields[2],
             album: fields[3],
-            isPlaying: state == "playing"
+            isPlaying: state == "playing",
+            duration: duration.flatMap { $0 > 0 ? $0 : nil }
         )
-        let artwork = fields.count > 4 && !fields[4].isEmpty ? fields[4] : nil
-        return (track, artwork)
+        return ScriptState(
+            track: track,
+            artworkURL: field(4),
+            position: field(5).flatMap(number).map { max(0, $0) },
+            shuffle: field(7).map { $0.lowercased() == "true" },
+            repeating: field(8).map { $0.lowercased() == "true" }
+        )
     }
 
     /// Accepts only HTTPS artwork addresses on Spotify's own image hosts.
@@ -98,24 +138,46 @@ public enum MediaParsing {
 public enum MediaScripts {
     public static func state(_ player: MediaPlayer) -> String {
         let artwork = player == .spotify ? "(artwork url of t)" : "\"\""
+        let shuffle = player == .spotify ? "shuffling" : "shuffle enabled"
+        let repeating = player == .spotify ? "repeating" : "(song repeat is not off)"
         return """
         tell application "\(player.appName)"
             if player state is stopped then return "stopped"
             set sep to (ASCII character 31)
             set t to current track
-            return (player state as text) & sep & (name of t) & sep & (artist of t) & sep & (album of t) & sep & \(artwork)
+            return (player state as text) & sep & (name of t) & sep & (artist of t) & sep & (album of t) & sep & \(artwork) & sep & (player position as text) & sep & (duration of t as text) & sep & (\(shuffle) as text) & sep & (\(repeating) as text)
         end tell
         """
     }
 
     public static func command(_ command: MediaCommand, _ player: MediaPlayer) -> String {
-        let verb: String
+        let app = "tell application \"\(player.appName)\" to "
         switch command {
-        case .playPause: verb = "playpause"
-        case .next: verb = "next track"
-        case .previous: verb = "previous track"
+        case .playPause: return app + "playpause"
+        case .next: return app + "next track"
+        case .previous: return app + "previous track"
+        case .toggleShuffle:
+            return app + (player == .spotify ? "set shuffling to not shuffling" : "set shuffle enabled to not shuffle enabled")
+        case .toggleRepeat:
+            return player == .spotify
+                ? app + "set repeating to not repeating"
+                : """
+                tell application "Music"
+                    if song repeat is off then
+                        set song repeat to all
+                    else
+                        set song repeat to off
+                    end if
+                end tell
+                """
         }
-        return "tell application \"\(player.appName)\" to \(verb)"
+    }
+
+    /// Jumps to `seconds` into the current track.
+    public static func seek(_ player: MediaPlayer, to seconds: TimeInterval) -> String {
+        // A fixed format: AppleScript source always uses "." for decimals.
+        let value = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), max(0, seconds))
+        return "tell application \"\(player.appName)\" to set player position to \(value)"
     }
 
     /// Apple Music hands artwork over as image data, with no network involved.

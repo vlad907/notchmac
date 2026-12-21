@@ -92,9 +92,54 @@ enum MediaSystem {
         return data
     }
 
+    /// Brings the player's own window forward.
+    @MainActor
+    static func open(_ player: MediaPlayer) {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: player.bundleID) else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+
     @MainActor
     static func openAutomationSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") else { return }
         NSWorkspace.shared.open(url)
+    }
+}
+
+/// Picks a colour from album artwork to tint the panel with.
+enum MediaColor {
+    /// The artwork's average colour, lifted so that dark or grey covers still give a visible tint.
+    static func dominant(of image: NSImage) -> NSColor? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let side = 8
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        var red = 0.0, green = 0.0, blue = 0.0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            red += Double(pixels[index])
+            green += Double(pixels[index + 1])
+            blue += Double(pixels[index + 2])
+        }
+        let count = Double(side * side) * 255
+        let average = NSColor(srgbRed: red / count, green: green / count, blue: blue / count, alpha: 1)
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        average.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        return NSColor(
+            hue: hue,
+            saturation: min(1, saturation * 1.25),
+            brightness: min(1, max(0.5, brightness)),
+            alpha: 1
+        )
     }
 }

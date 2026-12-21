@@ -89,51 +89,91 @@ struct MediaView: View {
     @ObservedObject var model: MediaViewModel
     @Environment(\.perchAccent) private var accent
 
+    private var tint: Color {
+        model.tint.map(Color.init(nsColor:)) ?? accent
+    }
+
     var body: some View {
-        HStack(spacing: 18) {
-            MediaArtwork(image: model.artworkImage, size: 118, cornerRadius: 14)
+        HStack(spacing: 16) {
+            artwork
 
             VStack(alignment: .leading, spacing: 0) {
                 if let track = model.track {
                     nowPlaying(track)
+                    Spacer(minLength: 4)
+                    if model.access != .denied {
+                        MediaProgressBar(model: model, tint: tint)
+                            .padding(.bottom, 6)
+                    }
                 } else {
                     idle
+                    Spacer(minLength: 4)
                 }
-                Spacer(minLength: 6)
                 footer
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(backdrop)
+        .animation(.easeInOut(duration: 0.35), value: model.tint)
+    }
+
+    /// A wash of the artwork's colour behind the whole panel.
+    @ViewBuilder
+    private var backdrop: some View {
+        if model.track != nil, model.tint != nil {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.5), tint.opacity(0.12), .clear],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .padding(-DesignTokens.padding)
+        }
+    }
+
+    private var artwork: some View {
+        Button {
+            if let player = model.track?.player { MediaSystem.open(player) }
+        } label: {
+            MediaArtwork(image: model.artworkImage, size: 122, cornerRadius: 16)
+                .shadow(color: (model.tint == nil ? Color.clear : tint).opacity(0.55), radius: 14, y: 5)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.track == nil)
+        .help(model.track.map { "Open \($0.player.displayName)" } ?? "")
+        .accessibilityLabel("Open player")
     }
 
     private func nowPlaying(_ track: MediaTrack) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(track.player.displayName.uppercased())
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .foregroundStyle(accent)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                EqualizerBars(isPlaying: track.isPlaying)
+                    .scaleEffect(0.75, anchor: .leading)
+                    .frame(width: 14, alignment: .leading)
+                Text(track.player.displayName.uppercased())
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .kerning(0.6)
+                    .foregroundStyle(DesignTokens.textSecondary)
+            }
             Text(track.title)
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
                 .foregroundStyle(DesignTokens.textPrimary)
                 .lineLimit(1)
-            Text(track.artist)
-                .font(.system(size: 13, weight: .regular, design: .rounded))
+            Text(track.album.isEmpty ? track.artist : "\(track.artist) — \(track.album)")
+                .font(.system(size: 12, weight: .regular, design: .rounded))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .lineLimit(1)
-            if !track.album.isEmpty {
-                Text(track.album)
-                    .font(DesignTokens.bodyFont)
-                    .foregroundStyle(DesignTokens.textSecondary.opacity(0.7))
-                    .lineLimit(1)
-            }
         }
     }
 
     private var idle: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Nothing playing")
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
                 .foregroundStyle(DesignTokens.textPrimary)
             Text("Play something in Spotify or Apple Music and it appears here.")
                 .font(DesignTokens.bodyFont)
@@ -156,52 +196,143 @@ struct MediaView: View {
                 .buttonStyle(PerchButtonStyle())
             }
         case .notRequested:
-            VStack(alignment: .leading, spacing: 6) {
-                Text("To use the controls, macOS will ask you to let Perch control the player.")
-                    .font(DesignTokens.bodyFont)
-                    .foregroundStyle(DesignTokens.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Button("Connect") {
-                        Task { await model.refresh() }
-                    }
-                    .buttonStyle(PerchButtonStyle(prominent: true))
-                    transport
+            HStack(spacing: 10) {
+                transport(full: false)
+                Spacer(minLength: 0)
+                Button("Connect") {
+                    Task { await model.refresh() }
                 }
+                .buttonStyle(PerchButtonStyle(prominent: true))
+                .help("macOS will ask you to let Perch control the player")
             }
         case .granted:
-            transport
+            transport(full: true)
         }
     }
 
-    private var transport: some View {
-        HStack(spacing: 8) {
-            transportButton("backward.fill", label: "Previous", command: .previous)
-            transportButton(
-                model.track?.isPlaying == true ? "pause.fill" : "play.fill",
-                label: model.track?.isPlaying == true ? "Pause" : "Play",
-                command: .playPause,
-                prominent: true
-            )
-            transportButton("forward.fill", label: "Next", command: .next)
+    private func transport(full: Bool) -> some View {
+        HStack(spacing: 4) {
+            if full {
+                iconButton("shuffle", label: "Shuffle", command: .toggleShuffle, active: model.shuffle == true)
+                Spacer(minLength: 0)
+            }
+            iconButton("backward.fill", label: "Previous", command: .previous)
+            Button {
+                Task { await model.send(.playPause) }
+            } label: {
+                Image(systemName: model.track?.isPlaying == true ? "pause.fill" : "play.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(DesignTokens.textPrimary))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(MediaPressStyle())
+            .padding(.horizontal, 6)
+            .help(model.track?.isPlaying == true ? "Pause" : "Play")
+            .accessibilityLabel(model.track?.isPlaying == true ? "Pause" : "Play")
+            iconButton("forward.fill", label: "Next", command: .next)
+            if full {
+                Spacer(minLength: 0)
+                iconButton("repeat", label: "Repeat", command: .toggleRepeat, active: model.repeating == true)
+            }
         }
     }
 
-    private func transportButton(
-        _ systemImage: String,
-        label: String,
-        command: MediaCommand,
-        prominent: Bool = false
-    ) -> some View {
+    private func iconButton(_ systemImage: String, label: String, command: MediaCommand, active: Bool = false) -> some View {
         Button {
             Task { await model.send(command) }
         } label: {
             Image(systemName: systemImage)
-                .frame(width: 18, height: 14)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(active ? tint : DesignTokens.textPrimary.opacity(0.85))
+                .frame(width: 32, height: 30)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(PerchButtonStyle(prominent: prominent))
+        .buttonStyle(MediaPressStyle())
         .help(label)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private struct MediaPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+/// Elapsed time, a bar that can be dragged to seek, and time remaining.
+struct MediaProgressBar: View {
+    @ObservedObject var model: MediaViewModel
+    let tint: Color
+    /// While dragging, the bar follows the pointer rather than playback.
+    @State private var dragFraction: Double?
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.5, paused: model.track?.isPlaying != true)) { timeline in
+            let duration = model.track?.duration
+            let position = model.position(at: timeline.date)
+            let fraction = dragFraction ?? Self.fraction(position: position, duration: duration)
+            let shown = dragFraction.flatMap { drag in duration.map { $0 * drag } } ?? position
+
+            HStack(spacing: 8) {
+                Text(Self.clock(shown))
+                    .frame(width: 34, alignment: .leading)
+                bar(fraction: fraction, canSeek: duration != nil)
+                Text(Self.clock(duration.flatMap { total in shown.map { max(0, total - $0) } }, prefix: "-"))
+                    .frame(width: 38, alignment: .trailing)
+            }
+            .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+            .foregroundStyle(DesignTokens.textSecondary)
+        }
+    }
+
+    private func bar(fraction: Double, canSeek: Bool) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(DesignTokens.surfaceStrong)
+                Capsule().fill(tint).frame(width: max(0, width * fraction))
+            }
+            .frame(height: dragFraction == nil ? 4 : 6)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard canSeek, width > 0 else { return }
+                        dragFraction = min(1, max(0, value.location.x / width))
+                    }
+                    .onEnded { _ in
+                        guard let target = dragFraction else { return }
+                        Task {
+                            await model.seek(toFraction: target)
+                            dragFraction = nil
+                        }
+                    }
+            )
+            .animation(.easeOut(duration: 0.12), value: dragFraction == nil)
+        }
+        .frame(height: 14)
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
+    }
+
+    static func fraction(position: TimeInterval?, duration: TimeInterval?) -> Double {
+        guard let position, let duration, duration > 0 else { return 0 }
+        return min(1, max(0, position / duration))
+    }
+
+    /// "3:07", or "--:--" when the time is not known.
+    static func clock(_ seconds: TimeInterval?, prefix: String = "") -> String {
+        guard let seconds, seconds.isFinite else { return "--:--" }
+        let total = Int(seconds.rounded(.down))
+        return String(format: "%@%d:%02d", prefix, total / 60, total % 60)
     }
 }
 
@@ -212,7 +343,7 @@ struct MediaSettingsView: View {
         Form {
             Section {
                 Toggle("Show Spotify album artwork", isOn: $model.loadsRemoteArtwork)
-                Text("Spotify only provides artwork as a web address, so this downloads the cover image from Spotify's servers. Apple Music artwork never uses the network.")
+                Text("Spotify only provides artwork as a web address, so this downloads the cover image from Spotify's servers. Turn it off to keep Perch fully offline. Apple Music artwork never uses the network.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
