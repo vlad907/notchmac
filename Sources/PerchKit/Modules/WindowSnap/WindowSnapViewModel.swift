@@ -1,6 +1,10 @@
 import Combine
 import CoreGraphics
 import SwiftUI
+import os
+
+/// Debug-level trace of drag recognition: `log stream --level debug --predicate 'subsystem == "app.perch.Perch"'`.
+private let snapLog = Logger(subsystem: "app.perch.Perch", category: "windows")
 
 /// Watches for a window being dragged toward the notch, shows the layout tiles
 /// there, and snaps the window to the tile it is dropped on.
@@ -21,7 +25,7 @@ final class WindowSnapViewModel: ObservableObject {
         /// The button is down; nothing is known yet.
         case pressed(at: CGPoint)
         /// A window was under the pointer; waiting to see whether it moves.
-        case probing(window: WindowHandle, frame: CGRect, at: CGPoint)
+        case probing(window: WindowHandle, frame: CGRect, at: CGPoint, checks: Int)
         case movingWindow(WindowHandle)
         /// Not a window drag; nothing more to do until the button is released.
         case ignored
@@ -29,6 +33,9 @@ final class WindowSnapViewModel: ObservableObject {
 
     static let probeDistance: CGFloat = 10
     static let confirmDistance: CGFloat = 6
+    /// A window often starts moving a little after the pointer does, so one
+    /// look is not enough; after this many looks with no movement, give up.
+    static let maxChecks = 20
     /// Lets the app that owns the window finish its own drag before the frame is set.
     static let applyDelay: TimeInterval = 0.06
 
@@ -105,6 +112,7 @@ final class WindowSnapViewModel: ObservableObject {
             hideTiles()
             refreshTrust()
             drag = isTrusted ? .pressed(at: event.location) : .ignored
+            snapLog.debug("down trusted=\(self.isTrusted)")
         case .dragged:
             dragged(to: event.location)
         case .up:
@@ -122,17 +130,28 @@ final class WindowSnapViewModel: ObservableObject {
                   let window = windows.window(at: SnapGeometry.toTopLeft(point, primaryHeight: primary.frame.height)),
                   let frame = windows.frame(of: window) else {
                 drag = .ignored
+                snapLog.debug("probe: no movable window under pointer")
                 return
             }
-            drag = .probing(window: window, frame: frame, at: point)
-        case .probing(let window, let frame, let start):
+            drag = .probing(window: window, frame: frame, at: point, checks: 0)
+            snapLog.debug("probe: window frame \(String(describing: frame))")
+        case .probing(let window, let frame, let start, let checks):
             guard distance(point, start) >= Self.confirmDistance else { return }
-            guard let current = windows.frame(of: window), SnapGeometry.isMove(from: frame, to: current) else {
+            guard let current = windows.frame(of: window) else {
                 drag = .ignored
                 return
             }
-            drag = .movingWindow(window)
-            updateTiles(at: point)
+            if SnapGeometry.isMove(from: frame, to: current) {
+                drag = .movingWindow(window)
+                snapLog.debug("confirm: window drag after \(checks + 1) checks")
+                updateTiles(at: point)
+            } else if SnapGeometry.isResize(from: frame, to: current) || checks + 1 >= Self.maxChecks {
+                drag = .ignored
+                snapLog.debug("confirm: not a window drag, was \(String(describing: frame)) now \(String(describing: current))")
+            } else {
+                // Not moving yet: look again a little further on.
+                drag = .probing(window: window, frame: frame, at: point, checks: checks + 1)
+            }
         case .movingWindow:
             updateTiles(at: point)
         }
@@ -174,7 +193,11 @@ final class WindowSnapViewModel: ObservableObject {
             let overlay = NotchOverlay(id: context.moduleID, contentSize: contentSize) {
                 SnapTilesView(model: self)
             }
-            guard let rect = context.overlays?.presentOverlay(overlay, at: point) else { return }
+            guard let rect = context.overlays?.presentOverlay(overlay, at: point) else {
+                snapLog.debug("tiles: no notch to show them in")
+                return
+            }
+            snapLog.debug("tiles shown at \(String(describing: rect))")
             tiles = (rect, screen)
         }
         guard let tiles else { return }

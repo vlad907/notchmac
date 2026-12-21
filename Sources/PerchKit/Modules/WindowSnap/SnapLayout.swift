@@ -117,6 +117,10 @@ public enum SnapGeometry {
         return moved && sameSize
     }
 
+    public static func isResize(from old: CGRect, to new: CGRect) -> Bool {
+        abs(new.width - old.width) >= 1 || abs(new.height - old.height) >= 1
+    }
+
     /// The display holding the centre of a window given in top-left coordinates.
     /// The first screen is the primary one.
     public static func screen(forWindow frame: CGRect, in screens: [SnapScreen]) -> SnapScreen? {

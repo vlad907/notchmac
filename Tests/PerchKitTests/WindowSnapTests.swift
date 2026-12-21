@@ -295,6 +295,36 @@ final class FakeOverlays: NotchOverlayPresenting {
         #expect(windows.lookups == 1)
     }
 
+    @Test func aWindowThatStartsMovingLateIsStillRecognised() {
+        let model = makeModel()
+        model.activate()
+        let window = FakeWindow(frame: CGRect(x: 200, y: 500, width: 800, height: 600))
+        windows.windowUnderPointer = window
+        mouse.send(.down, 400, 600)
+        mouse.send(.dragged, 400, 612)
+        // The pointer keeps going but the window has not caught up yet.
+        mouse.send(.dragged, 400, 620)
+        mouse.send(.dragged, 400, 628)
+        window.frame = window.frame.offsetBy(dx: 0, dy: -25)
+        mouse.send(.dragged, 400, 636)
+        mouse.send(.dragged, 670, 1070)
+        #expect(overlays.isShowing)
+        #expect(model.hoveredLayoutID == "left-half")
+    }
+
+    @Test func itStopsLookingAtAWindowThatNeverMoves() {
+        let model = makeModel()
+        model.activate()
+        let window = FakeWindow(frame: CGRect(x: 200, y: 500, width: 800, height: 600))
+        windows.windowUnderPointer = window
+        mouse.send(.down, 400, 300)
+        for step in 1...40 { mouse.send(.dragged, 400, 300 + CGFloat(step) * 10) }
+        // Moving now is too late: this drag was written off.
+        window.frame = window.frame.offsetBy(dx: 0, dy: -300)
+        mouse.send(.dragged, 670, 1070)
+        #expect(overlays.presented.isEmpty)
+    }
+
     @Test func resizingAWindowIsNotADrag() {
         let model = makeModel()
         model.activate()
