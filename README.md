@@ -12,9 +12,11 @@ Status: shell, module system, Media (Spotify and Apple Music), Windows (snapping
 ## Build and run
 
 ```bash
-Scripts/bundle.sh          # release build -> build/Perch.app (ad-hoc signed)
+Scripts/bundle.sh          # release build -> build/Perch.app
 open build/Perch.app
 ```
+
+The app is signed with the keychain identity "Perch Local Signing" if it exists (or the one named in `PERCH_SIGN_IDENTITY`), otherwise ad hoc. An ad-hoc signature changes on every build, which makes macOS forget the app's Accessibility and Automation permissions; a self-signed code-signing certificate with that name avoids this.
 
 `Scripts/bundle.sh debug` makes a debug build. `UNIVERSAL=1 Scripts/bundle.sh` adds an Intel slice (not yet verified on an Intel Mac).
 

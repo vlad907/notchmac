@@ -27,5 +27,15 @@ else
 fi
 
 cp Support/Info.plist "$APP/Contents/Info.plist"
-codesign --force --sign - "$APP"
+# Sign with a stable identity when there is one, so macOS keeps the app's
+# permissions (Accessibility, Automation) across rebuilds. An ad-hoc signature
+# changes with every build and resets them. Override with PERCH_SIGN_IDENTITY.
+IDENTITY="${PERCH_SIGN_IDENTITY:-Perch Local Signing}"
+if security find-identity -p codesigning | grep -q "\"$IDENTITY\""; then
+    codesign --force --sign "$IDENTITY" "$APP"
+    echo "Signed with $IDENTITY"
+else
+    codesign --force --sign - "$APP"
+    echo "Signed ad hoc (permissions reset on each build)"
+fi
 echo "Built $APP"
