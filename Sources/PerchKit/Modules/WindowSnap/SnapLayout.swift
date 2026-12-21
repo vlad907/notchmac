@@ -121,6 +121,16 @@ public enum SnapGeometry {
         abs(new.width - old.width) >= 1 || abs(new.height - old.height) >= 1
     }
 
+    /// A frame of (at most) `size`, centred under the notch at the top of the
+    /// usable area, in top-left coordinates. Used to dock an app's window there.
+    public static func dockedFrame(size: CGSize, screen: SnapScreen, primaryHeight: CGFloat) -> CGRect {
+        let visible = screen.visibleFrame
+        let width = min(size.width, visible.width)
+        let height = min(size.height, visible.height)
+        let x = min(max(screen.frame.midX - width / 2, visible.minX), visible.maxX - width)
+        return CGRect(x: x.rounded(), y: (primaryHeight - visible.maxY).rounded(), width: width, height: height)
+    }
+
     /// The display holding the centre of a window given in top-left coordinates.
     /// The first screen is the primary one.
     public static func screen(forWindow frame: CGRect, in screens: [SnapScreen]) -> SnapScreen? {

@@ -92,6 +92,9 @@ enum MediaSystem {
         return data
     }
 
+    @MainActor
+    static func pointerLocation() -> CGPoint { NSEvent.mouseLocation }
+
     /// Brings the player's own window forward.
     @MainActor
     static func open(_ player: MediaPlayer) {

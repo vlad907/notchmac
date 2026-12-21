@@ -110,6 +110,11 @@ final class FakeMediaNotifications: MediaNotificationSource {
         var now = Date(timeIntervalSinceReferenceDate: 1_000)
     }
 
+    @MainActor
+    final class Opened {
+        var players: [MediaPlayer] = []
+    }
+
     actor Downloads {
         private(set) var urls: [URL] = []
         func record(_ url: URL) { urls.append(url) }
@@ -124,6 +129,12 @@ final class FakeMediaNotifications: MediaNotificationSource {
     private let sep = "\u{1F}"
     private let clock = Clock()
     private let scheduler = ManualScheduler()
+    private let windows = FakeWindows()
+    private let opened = Opened()
+    private let screen = SnapScreen(
+        frame: CGRect(x: 0, y: 0, width: 1736, height: 1133),
+        visibleFrame: CGRect(x: 0, y: 0, width: 1684, height: 1088)
+    )
 
     private let playing: [AnyHashable: Any] = [
         "Player State": "Playing", "Name": "Song", "Artist": "Band", "Album": "Record",
@@ -138,6 +149,8 @@ final class FakeMediaNotifications: MediaNotificationSource {
         let recorder = recorder
         let downloads = downloads
         let clock = clock
+        let opened = opened
+        let screen = screen
         let context = ModuleContext(
             moduleID: "media",
             defaults: defaults,
@@ -154,7 +167,11 @@ final class FakeMediaNotifications: MediaNotificationSource {
             download: { url in
                 await downloads.record(url)
                 return Data([1, 2, 3])
-            }
+            },
+            windows: windows,
+            screens: { [screen] },
+            pointer: { CGPoint(x: 868, y: 1100) },
+            openPlayer: { opened.players.append($0) }
         )
     }
 
@@ -425,6 +442,69 @@ final class FakeMediaNotifications: MediaNotificationSource {
         scheduler.advance(by: 1)
         await model.refreshTask?.value
         #expect(await scripts.sources.count == asked + 1)
+    }
+
+    // MARK: - Docking the player's window
+
+    @Test func dockingOpensThePlayerAndPutsItsWindowUnderTheNotch() {
+        let window = FakeWindow(frame: CGRect(x: 50, y: 300, width: 1200, height: 700))
+        windows.appWindows["com.spotify.client"] = window
+        let model = makeModel()
+        model.activate()
+        model.dockPlayerWindow()
+        #expect(opened.players == [.spotify])
+        #expect(windows.applied == [CGRect(x: 458, y: 45, width: 820, height: 600)])
+    }
+
+    @Test func dockingWaitsForAWindowThatIsStillOpening() {
+        let model = makeModel()
+        model.activate()
+        notifications.post(.music, ["Player State": "Playing", "Name": "Other"])
+        model.dockPlayerWindow()
+        #expect(opened.players == [.music])
+        #expect(windows.applied.isEmpty)
+
+        scheduler.advance(by: 0.7)
+        windows.appWindows["com.apple.Music"] = FakeWindow(frame: .zero)
+        scheduler.advance(by: 0.3)
+        #expect(windows.applied.count == 1)
+
+        // Nothing further is scheduled once it has been placed.
+        let lookups = windows.appLookups
+        scheduler.advance(by: 10)
+        #expect(windows.appLookups == lookups)
+    }
+
+    @Test func dockingGivesUpIfNoWindowEverAppears() {
+        let model = makeModel()
+        model.activate()
+        model.dockPlayerWindow()
+        scheduler.advance(by: 60)
+        #expect(windows.appLookups == MediaViewModel.dockAttempts)
+        #expect(windows.applied.isEmpty)
+        #expect(scheduler.pendingCount == 0)
+    }
+
+    @Test func withoutAccessibilityDockingJustOpensThePlayerAndAsks() {
+        windows.isTrusted = false
+        windows.appWindows["com.spotify.client"] = FakeWindow(frame: .zero)
+        let model = makeModel()
+        model.activate()
+        model.dockPlayerWindow()
+        #expect(opened.players == [.spotify])
+        #expect(windows.trustRequests == 1)
+        #expect(windows.appLookups == 0)
+        #expect(windows.applied.isEmpty)
+    }
+
+    @Test func turningTheModuleOffCancelsAPendingDock() {
+        let model = makeModel()
+        model.activate()
+        model.dockPlayerWindow()
+        model.deactivate()
+        windows.appWindows["com.spotify.client"] = FakeWindow(frame: .zero)
+        scheduler.advance(by: 10)
+        #expect(windows.applied.isEmpty)
     }
 
     @Test func scriptsForSeekingAndToggles() {

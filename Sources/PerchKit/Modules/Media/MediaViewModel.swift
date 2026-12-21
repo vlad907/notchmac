@@ -39,6 +39,12 @@ final class MediaViewModel: ObservableObject {
     private(set) var refreshTask: Task<Void, Never>?
     private(set) var artworkTask: Task<Void, Never>?
     private var followUp: ScheduledTask?
+    private var dockRetry: ScheduledTask?
+
+    /// The size asked for when docking a player's window; players apply their own minimum.
+    static let dockSize = CGSize(width: 820, height: 600)
+    static let dockRetryDelay: TimeInterval = 0.3
+    static let dockAttempts = 12
 
     struct PositionAnchor: Equatable {
         var position: TimeInterval
@@ -52,6 +58,10 @@ final class MediaViewModel: ObservableObject {
     private let notifications: MediaNotificationSource
     private let isRunning: @MainActor (MediaPlayer) -> Bool
     private let download: @Sendable (URL) async -> Data?
+    private let windows: WindowControlling
+    private let screens: @MainActor () -> [SnapScreen]
+    private let pointer: @MainActor () -> CGPoint
+    private let openPlayer: @MainActor (MediaPlayer) -> Void
     private var tokens: [ScheduledTask] = []
     private var remoteArtwork: [String: String] = [:]
     private var isActive = false
@@ -61,8 +71,16 @@ final class MediaViewModel: ObservableObject {
         scripts: ScriptRunning = AppleScriptRunner(),
         notifications: MediaNotificationSource? = nil,
         isRunning: @escaping @MainActor (MediaPlayer) -> Bool = MediaSystem.isRunning,
-        download: @escaping @Sendable (URL) async -> Data? = MediaSystem.download
+        download: @escaping @Sendable (URL) async -> Data? = MediaSystem.download,
+        windows: WindowControlling? = nil,
+        screens: @escaping @MainActor () -> [SnapScreen] = WindowSystem.screens,
+        pointer: @escaping @MainActor () -> CGPoint = MediaSystem.pointerLocation,
+        openPlayer: @escaping @MainActor (MediaPlayer) -> Void = MediaSystem.open
     ) {
+        self.windows = windows ?? AXWindowController()
+        self.screens = screens
+        self.pointer = pointer
+        self.openPlayer = openPlayer
         self.context = context
         self.scripts = scripts
         self.notifications = notifications ?? DistributedMediaNotifications()
@@ -95,6 +113,8 @@ final class MediaViewModel: ObservableObject {
         tokens = []
         followUp?.cancel()
         followUp = nil
+        dockRetry?.cancel()
+        dockRetry = nil
         refreshTask?.cancel()
         artworkTask?.cancel()
         refreshTask = nil
@@ -170,6 +190,47 @@ final class MediaViewModel: ObservableObject {
         case .denied: setAccess(.denied)
         case .success: setAccess(.granted)
         case .failed: break
+        }
+    }
+
+    // MARK: - Docking the player's window
+
+    /// The player the panel is about: the one showing, else one that is running, else Spotify.
+    var dockablePlayer: MediaPlayer {
+        track?.player ?? MediaPlayer.allCases.first(where: isRunning) ?? .spotify
+    }
+
+    /// Brings the player's own window forward and places it under the notch, so
+    /// playlists and albums can be browsed there. Moving another app's window
+    /// needs the Accessibility permission; without it the player just opens.
+    func dockPlayerWindow() {
+        guard isActive else { return }
+        let player = dockablePlayer
+        openPlayer(player)
+        guard windows.isTrusted else {
+            windows.requestTrust()
+            return
+        }
+        dockRetry?.cancel()
+        attemptDock(player, attemptsLeft: Self.dockAttempts)
+    }
+
+    /// The window may not exist yet if the player was closed or is still launching.
+    private func attemptDock(_ player: MediaPlayer, attemptsLeft: Int) {
+        dockRetry = nil
+        guard isActive else { return }
+        if let window = windows.window(ofAppWithBundleID: player.bundleID) {
+            let all = screens()
+            guard let primary = all.first else { return }
+            let at = pointer()
+            let screen = all.first { $0.frame.contains(at) } ?? primary
+            let target = SnapGeometry.dockedFrame(size: Self.dockSize, screen: screen, primaryHeight: primary.frame.height)
+            windows.setFrame(target, of: window)
+            return
+        }
+        guard attemptsLeft > 1 else { return }
+        dockRetry = context.scheduler.schedule(after: Self.dockRetryDelay) { [weak self] in
+            self?.attemptDock(player, attemptsLeft: attemptsLeft - 1)
         }
     }
 

@@ -92,6 +92,19 @@ import Testing
         #expect(!SnapGeometry.isMove(from: start, to: CGRect(x: 112, y: 91, width: 788, height: 609)))
     }
 
+    @Test func aDockedWindowSitsCentredUnderTheMenuBar() {
+        let frame = SnapGeometry.dockedFrame(size: CGSize(width: 820, height: 600), screen: screen, primaryHeight: 1133)
+        #expect(frame == CGRect(x: 458, y: 40, width: 820, height: 600))
+
+        // A Dock on the right narrows the usable area; a small display clamps the size.
+        let small = SnapScreen(
+            frame: CGRect(x: 0, y: 0, width: 800, height: 600),
+            visibleFrame: CGRect(x: 0, y: 0, width: 740, height: 575)
+        )
+        let clamped = SnapGeometry.dockedFrame(size: CGSize(width: 820, height: 600), screen: small, primaryHeight: 600)
+        #expect(clamped == CGRect(x: 0, y: 25, width: 740, height: 575))
+    }
+
     @Test func aWindowBelongsToTheDisplayHoldingItsCentre() {
         let second = SnapScreen(
             frame: CGRect(x: 1736, y: 0, width: 1920, height: 1080),
@@ -116,6 +129,8 @@ final class FakeWindows: WindowControlling {
     var trustRequests = 0
     var windowUnderPointer: FakeWindow?
     var focused: FakeWindow?
+    var appWindows: [String: FakeWindow] = [:]
+    var appLookups = 0
     var lookups = 0
     var applied: [CGRect] = []
 
@@ -127,6 +142,11 @@ final class FakeWindows: WindowControlling {
     }
 
     func focusedWindow() -> WindowHandle? { focused }
+
+    func window(ofAppWithBundleID bundleID: String) -> WindowHandle? {
+        appLookups += 1
+        return appWindows[bundleID]
+    }
 
     func frame(of window: WindowHandle) -> CGRect? { (window as? FakeWindow)?.frame }
 

@@ -137,15 +137,14 @@ struct MediaView: View {
 
     private var artwork: some View {
         Button {
-            if let player = model.track?.player { MediaSystem.open(player) }
+            model.dockPlayerWindow()
         } label: {
             MediaArtwork(image: model.artworkImage, size: 122, cornerRadius: 16)
                 .shadow(color: (model.tint == nil ? Color.clear : tint).opacity(0.55), radius: 14, y: 5)
         }
         .buttonStyle(.plain)
-        .disabled(model.track == nil)
-        .help(model.track.map { "Open \($0.player.displayName)" } ?? "")
-        .accessibilityLabel("Open player")
+        .help("Show \(model.dockablePlayer.displayName) under the notch")
+        .accessibilityLabel("Show player window")
     }
 
     private func nowPlaying(_ track: MediaTrack) -> some View {
@@ -158,6 +157,8 @@ struct MediaView: View {
                     .font(.system(size: 9, weight: .bold, design: .rounded))
                     .kerning(0.6)
                     .foregroundStyle(DesignTokens.textSecondary)
+                Spacer(minLength: 0)
+                dockButton
             }
             Text(track.title)
                 .font(.system(size: 17, weight: .semibold, design: .rounded))
@@ -170,11 +171,32 @@ struct MediaView: View {
         }
     }
 
+    /// Opens the player's own window under the notch, for browsing playlists and albums.
+    private var dockButton: some View {
+        Button {
+            model.dockPlayerWindow()
+        } label: {
+            Label("Browse", systemImage: "rectangle.topthird.inset.filled")
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(DesignTokens.textPrimary.opacity(0.85))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(DesignTokens.surfaceStrong))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(MediaPressStyle())
+        .help("Show \(model.dockablePlayer.displayName) under the notch to browse playlists and albums")
+    }
+
     private var idle: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Nothing playing")
-                .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .foregroundStyle(DesignTokens.textPrimary)
+            HStack {
+                Text("Nothing playing")
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(DesignTokens.textPrimary)
+                Spacer(minLength: 0)
+                dockButton
+            }
             Text("Play something in Spotify or Apple Music and it appears here.")
                 .font(DesignTokens.bodyFont)
                 .foregroundStyle(DesignTokens.textSecondary)

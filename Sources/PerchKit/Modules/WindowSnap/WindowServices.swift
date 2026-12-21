@@ -17,6 +17,8 @@ protocol WindowControlling: AnyObject {
     func window(at point: CGPoint) -> WindowHandle?
     /// The front app's focused window.
     func focusedWindow() -> WindowHandle?
+    /// The main window of a running app, if it has one that can be moved.
+    func window(ofAppWithBundleID bundleID: String) -> WindowHandle?
     /// A window's frame in top-left coordinates.
     func frame(of window: WindowHandle) -> CGRect?
     func setFrame(_ frame: CGRect, of window: WindowHandle)
@@ -71,6 +73,19 @@ final class AXWindowController: WindowControlling {
         AXUIElementSetMessagingTimeout(appElement, Self.timeout)
         guard let window = element(appElement, kAXFocusedWindowAttribute) else { return nil }
         return movable(window)
+    }
+
+    func window(ofAppWithBundleID bundleID: String) -> WindowHandle? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, Self.timeout)
+        if let window = element(appElement, kAXMainWindowAttribute) ?? element(appElement, kAXFocusedWindowAttribute) {
+            return movable(window)
+        }
+        if let all = copy(appElement, kAXWindowsAttribute) as? [AXUIElement], let first = all.first {
+            return movable(first)
+        }
+        return nil
     }
 
     func frame(of window: WindowHandle) -> CGRect? {
