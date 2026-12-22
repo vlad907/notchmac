@@ -3,7 +3,10 @@ import ApplicationServices
 
 /// Another app's window.
 @MainActor
-protocol WindowHandle: AnyObject {}
+protocol WindowHandle: AnyObject {
+    /// Whether both handles refer to the same window.
+    func isSame(as other: WindowHandle) -> Bool
+}
 
 /// Finds and moves other apps' windows. A protocol so the drag logic can be
 /// tested without the Accessibility permission.
@@ -30,6 +33,11 @@ final class AXWindowController: WindowControlling {
     private final class AXWindow: WindowHandle {
         let element: AXUIElement
         init(_ element: AXUIElement) { self.element = element }
+
+        func isSame(as other: WindowHandle) -> Bool {
+            guard let other = other as? AXWindow else { return false }
+            return CFEqual(element, other.element)
+        }
     }
 
     /// An unresponsive app must not stall Perch.

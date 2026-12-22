@@ -154,4 +154,62 @@ struct SnapshotTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent("media.png"))
     }
+
+    private func save<Content: View>(_ name: String, _ size: CGSize, _ view: Content) async throws {
+        let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
+        host.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(400))
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appendingPathComponent("\(name).png"))
+    }
+
+    @Test func clipboardPicker() async throws {
+        let suiteName = "perch.snapshots.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let clipboard = FakeClipboard()
+        let scheduler = ManualScheduler()
+        let context = ModuleContext(
+            moduleID: "clipboard", defaults: defaults,
+            storageDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(suiteName),
+            scheduler: scheduler, overlays: nil, liveActivitySink: { _ in }
+        )
+        let model = ClipboardViewModel(
+            context: context, clipboard: clipboard, paster: FakePaster(),
+            source: { ClipboardSource(bundleID: "a.b", name: "Notes") }, displays: { [] }
+        )
+        model.keepsOnDisk = false
+        model.activate()
+        for text in ["12 Harbour Street, Unit 4", "https://example.com/spec", "let total = items.reduce(0, +)", "Meeting moved to 3 pm"] {
+            clipboard.copy(.text(text))
+            scheduler.advance(by: 0.6)
+        }
+        clipboard.copy(.files(["/tmp/report.pdf", "/tmp/notes.txt"]))
+        scheduler.advance(by: 0.6)
+        model.togglePin(model.history.items[4].id)
+        model.togglePicker()
+        try await save("clipboard", CGSize(width: 512, height: 362), ClipboardPickerView(model: model)
+            .frame(width: ClipboardViewModel.pickerSize.width, height: ClipboardViewModel.pickerSize.height)
+            .padding(16).background(Color.black))
+        model.deactivate()
+    }
+
+    @Test func shortcutsPane() async throws {
+        let suiteName = "perch.snapshots.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let hotkeys = HotkeyCenter(registrar: FakeHotkeys(), defaults: defaults)
+        for command in SnapCommand.allCases { hotkeys.add(command.hotkey, moduleID: "windows") {} }
+        let modules = ModuleStore(
+            types: ModuleRegistry.all, defaults: defaults, scheduler: ManualScheduler(),
+            storageRoot: FileManager.default.temporaryDirectory
+        )
+        try await save("shortcuts", CGSize(width: 540, height: 520), ShortcutsPane(hotkeys: hotkeys, modules: modules))
+    }
 }

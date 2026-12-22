@@ -45,6 +45,8 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
             scheduler: scheduler,
             storageRoot: Self.storageRoot
         )
+        let hotkeys = HotkeyCenter()
+        modules.hotkeys = hotkeys
         let environment = ShellEnvironment(
             settings: settings,
             scheduler: scheduler,
@@ -54,7 +56,7 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
         self.environment = environment
 
         let settingsWindow = SettingsWindowController {
-            AnyView(SettingsView(settings: settings, modules: modules))
+            AnyView(SettingsView(settings: settings, modules: modules, hotkeys: hotkeys))
         }
         self.settingsWindow = settingsWindow
         environment.openSettings = { [weak settingsWindow] in settingsWindow?.show() }

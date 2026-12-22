@@ -9,7 +9,7 @@ final class WindowSnapModule: NotchModule {
         id: "windows",
         title: "Windows",
         systemImage: "rectangle.split.2x1",
-        summary: "Snap windows to halves, thirds and corners by dragging them to the notch.",
+        summary: "Snap windows to halves, thirds and corners from the keyboard or by dragging them to the notch.",
         permissions: [.accessibility]
     )
 

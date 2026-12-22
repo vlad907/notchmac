@@ -90,10 +90,12 @@ final class NotchWindowController {
             notchHeight: notchHeight,
             screenWidth: screenMetrics.frame.width
         )
+        if overlay.keyboard != nil { viewModel.collapse() }
         viewModel.metrics.overlaySize = size
         let panelFrame = frame(for: size)
         panel.setFrame(panelFrame, display: true)
         viewModel.showOverlay(overlay)
+        setKeyboard(overlay.keyboard)
         return NotchGeometry.overlayContentRect(
             panelFrame: panelFrame,
             content: overlay.contentSize,
@@ -102,7 +104,27 @@ final class NotchWindowController {
     }
 
     func dismissOverlay(id: String) {
+        guard viewModel.overlay?.id == id else { return }
+        setKeyboard(nil)
         viewModel.hideOverlay(id: id)
+    }
+
+    /// Gives the keyboard to an overlay, or hands it back to the app in front.
+    private func setKeyboard(_ keyboard: NotchOverlay.Keyboard?) {
+        let hadKeyboard = panel.keyHandler != nil
+        // Cleared first: giving up the keyboard must not look like losing it.
+        panel.onResignKey = nil
+        panel.keyHandler = nil
+        if let keyboard {
+            panel.makeKeyAndOrderFront(nil)
+            panel.keyHandler = { event in MainActor.assumeIsolated { keyboard.onKey(event) } }
+            panel.onResignKey = { MainActor.assumeIsolated { keyboard.onFocusLost() } }
+        } else if hadKeyboard, panel.isKeyWindow {
+            // Taking the panel off screen for an instant is what returns the
+            // keyboard to the active app's own window.
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
     }
 
     func setHasLiveActivity(_ value: Bool) {

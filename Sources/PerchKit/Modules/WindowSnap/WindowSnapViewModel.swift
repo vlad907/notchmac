@@ -26,7 +26,8 @@ final class WindowSnapViewModel: ObservableObject {
         case pressed(at: CGPoint)
         /// A window was under the pointer; waiting to see whether it moves.
         case probing(window: WindowHandle, frame: CGRect, at: CGPoint, checks: Int)
-        case movingWindow(WindowHandle)
+        /// `original` is where the window was before the drag.
+        case movingWindow(WindowHandle, original: CGRect)
         /// Not a window drag; nothing more to do until the button is released.
         case ignored
     }
@@ -51,6 +52,25 @@ final class WindowSnapViewModel: ObservableObject {
     private var tiles: (contentRect: CGRect, screen: SnapScreen)?
     private var isActive = false
 
+    /// A window Perch has snapped, so that repeating a shortcut steps on and
+    /// "restore" knows where to go back to.
+    private struct Snapped {
+        let window: WindowHandle
+        var original: CGRect
+        var target: CGRect
+        /// The frame the app actually took, which may differ from `target`.
+        var result: CGRect
+        var command: SnapCommand?
+        var step: Int
+
+        func isStillSnapped(_ frame: CGRect) -> Bool {
+            SnapGeometry.isNear(frame, target) || SnapGeometry.isNear(frame, result)
+        }
+    }
+
+    private var snapped: [Snapped] = []
+    static let maxRemembered = 40
+
     init(
         context: ModuleContext,
         windows: WindowControlling? = nil,
@@ -73,6 +93,9 @@ final class WindowSnapViewModel: ObservableObject {
         monitor = mouse.start { [weak self] event in
             self?.handle(event)
         }
+        for command in SnapCommand.allCases {
+            context.addHotkey(command.hotkey) { [weak self] in self?.perform(command) }
+        }
         refreshTrust()
         // Ask once, when the module is first switched on.
         if !isTrusted, !context.defaults.bool("askedForAccess", default: false) {
@@ -83,6 +106,8 @@ final class WindowSnapViewModel: ObservableObject {
 
     func deactivate() {
         isActive = false
+        context.removeHotkeys()
+        snapped = []
         monitor?.cancel()
         monitor = nil
         pendingApply?.cancel()
@@ -142,7 +167,7 @@ final class WindowSnapViewModel: ObservableObject {
                 return
             }
             if SnapGeometry.isMove(from: frame, to: current) {
-                drag = .movingWindow(window)
+                drag = .movingWindow(window, original: frame)
                 snapLog.debug("confirm: window drag after \(checks + 1) checks")
                 updateTiles(at: point)
             } else if SnapGeometry.isResize(from: frame, to: current) || checks + 1 >= Self.maxChecks {
@@ -162,19 +187,13 @@ final class WindowSnapViewModel: ObservableObject {
             drag = .idle
             hideTiles()
         }
-        guard case .movingWindow(let window) = drag,
+        guard case .movingWindow(let window, let original) = drag,
               let tiles,
-              let layout = layouts.first(where: { $0.id == hoveredLayoutID }),
-              let primary = screens().first else { return }
-        let target = SnapGeometry.targetFrame(
-            for: layout,
-            visibleFrame: tiles.screen.visibleFrame,
-            primaryHeight: primary.frame.height
-        )
+              let layout = layouts.first(where: { $0.id == hoveredLayoutID }) else { return }
         pendingApply?.cancel()
         pendingApply = context.scheduler.schedule(after: Self.applyDelay) { [weak self] in
             self?.pendingApply = nil
-            self?.windows.setFrame(target, of: window)
+            self?.snap(window, to: layout, on: tiles.screen, original: original)
         }
     }
 
@@ -213,23 +232,100 @@ final class WindowSnapViewModel: ObservableObject {
         context.overlays?.dismissOverlay(id: context.moduleID)
     }
 
-    // MARK: - Buttons in the panel
+    // MARK: - Buttons in the panel and shortcuts
 
     /// Snaps the front app's focused window.
     func apply(_ layout: SnapLayout) {
+        guard let (window, _, screen) = focusedWindow() else { return }
+        snap(window, to: layout, on: screen)
+    }
+
+    /// Carries out a keyboard command on the front app's focused window.
+    func perform(_ command: SnapCommand) {
+        guard isActive, let (window, frame, screen) = focusedWindow() else { return }
+        switch command {
+        case .restore:
+            guard let index = snapped.firstIndex(where: { $0.window.isSame(as: window) }) else { return }
+            windows.setFrame(snapped.remove(at: index).original, of: window)
+        case .previousDisplay:
+            move(window, frame: frame, from: screen, offset: -1)
+        case .nextDisplay:
+            move(window, frame: frame, from: screen, offset: 1)
+        default:
+            let ids = command.layoutIDs
+            var step = 0
+            if let last = record(for: window), last.command == command, last.isStillSnapped(frame) {
+                step = (last.step + 1) % ids.count
+            }
+            guard let layout = layouts.first(where: { $0.id == ids[step] }) else { return }
+            snap(window, to: layout, on: screen, command: command, step: step)
+        }
+    }
+
+    private func focusedWindow() -> (WindowHandle, CGRect, SnapScreen)? {
         refreshTrust()
-        let all = screens()
         guard isTrusted,
-              let primary = all.first,
               let window = windows.focusedWindow(),
               let frame = windows.frame(of: window),
-              let screen = SnapGeometry.screen(forWindow: frame, in: all) else { return }
+              let screen = SnapGeometry.screen(forWindow: frame, in: screens()) else { return nil }
+        return (window, frame, screen)
+    }
+
+    // MARK: - Snapping
+
+    private func record(for window: WindowHandle) -> Snapped? {
+        snapped.first { $0.window.isSame(as: window) }
+    }
+
+    /// Places a window, remembering where it was. `original` overrides that for
+    /// a window that has just been dragged away from its place.
+    private func snap(
+        _ window: WindowHandle,
+        to layout: SnapLayout,
+        on screen: SnapScreen,
+        original: CGRect? = nil,
+        command: SnapCommand? = nil,
+        step: Int = 0
+    ) {
+        guard let primary = screens().first, let before = original ?? windows.frame(of: window) else { return }
         let target = SnapGeometry.targetFrame(
             for: layout,
             visibleFrame: screen.visibleFrame,
             primaryHeight: primary.frame.height
         )
+        // Going from one snapped place to another keeps the first original.
+        let last = record(for: window)
+        let restoreTo = last.flatMap { $0.isStillSnapped(before) ? $0.original : nil } ?? before
+
         windows.setFrame(target, of: window)
+        remember(Snapped(
+            window: window, original: restoreTo, target: target,
+            result: windows.frame(of: window) ?? target, command: command, step: step
+        ))
+    }
+
+    private func move(_ window: WindowHandle, frame: CGRect, from screen: SnapScreen, offset: Int) {
+        let all = screens()
+        guard let primary = all.first,
+              let destination = SnapGeometry.neighbour(of: screen, offset: offset, in: all) else { return }
+        func moved(_ rect: CGRect) -> CGRect {
+            SnapGeometry.movedFrame(rect, from: screen, to: destination, primaryHeight: primary.frame.height)
+        }
+        let target = moved(frame)
+        windows.setFrame(target, of: window)
+        // A snapped window stays snapped on the new display.
+        if var last = record(for: window), last.isStillSnapped(frame) {
+            last.original = moved(last.original)
+            last.target = target
+            last.result = windows.frame(of: window) ?? target
+            remember(last)
+        }
+    }
+
+    private func remember(_ entry: Snapped) {
+        snapped.removeAll { $0.window.isSame(as: entry.window) }
+        snapped.append(entry)
+        if snapped.count > Self.maxRemembered { snapped.removeFirst() }
     }
 
     private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {

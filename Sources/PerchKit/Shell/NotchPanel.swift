@@ -26,6 +26,26 @@ final class NotchPanel: NSPanel {
         animationBehavior = .none
     }
 
+    /// While an overlay uses the keyboard, it gets key presses before anything else.
+    var keyHandler: ((NSEvent) -> Bool)?
+    var onResignKey: (() -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, let keyHandler, keyHandler(event) { return }
+        super.sendEvent(event)
+    }
+
+    /// Combinations with ⌘ arrive here instead of through `sendEvent`.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, let keyHandler, keyHandler(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        onResignKey?()
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 

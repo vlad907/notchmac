@@ -1,0 +1,178 @@
+import Foundation
+
+/// One remembered copy.
+public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case text, link, image, files
+    }
+
+    public var id: UUID
+    public var kind: Kind
+    /// The copied text or link; `nil` for images and files.
+    public var text: String?
+    /// Paths of copied files.
+    public var files: [String]?
+    /// Pixel size, for images. The image data itself is stored separately under `id`.
+    public var imageWidth: Int?
+    public var imageHeight: Int?
+    /// Identifies equal content, so copying something again moves it to the top.
+    public var fingerprint: String
+    public var date: Date
+    public var sourceName: String?
+    public var pinned: Bool
+
+    /// One line describing the item in a list.
+    public var title: String {
+        switch kind {
+        case .text, .link:
+            let line = (text ?? "")
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty }
+            return String((line ?? "Blank text").prefix(200))
+        case .image:
+            if let imageWidth, let imageHeight { return "Image \(imageWidth) × \(imageHeight)" }
+            return "Image"
+        case .files:
+            let names = (files ?? []).map { ($0 as NSString).lastPathComponent }
+            guard let first = names.first else { return "File" }
+            return names.count == 1 ? first : "\(first) and \(names.count - 1) more"
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let haystacks = [title, text ?? "", sourceName ?? ""]
+        return haystacks.contains { $0.range(of: query, options: options) != nil }
+    }
+}
+
+/// The list of remembered copies, newest first. Pure, so it is tested directly.
+public struct ClipboardHistory: Equatable, Sendable {
+    public private(set) var items: [ClipboardItem]
+    /// The most unpinned items to keep. Pinned items do not count and never expire.
+    public private(set) var limit: Int
+
+    public init(items: [ClipboardItem] = [], limit: Int) {
+        self.items = items
+        self.limit = limit
+        trim()
+    }
+
+    /// Pinned items first, then the rest, each newest first.
+    public var ordered: [ClipboardItem] {
+        items.filter(\.pinned) + items.filter { !$0.pinned }
+    }
+
+    public func search(_ query: String) -> [ClipboardItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? ordered : ordered.filter { $0.matches(trimmed) }
+    }
+
+    /// Adds an item at the top. If the same content is already there, that item
+    /// moves up and keeps its identity and pin. Returns the id now holding it.
+    @discardableResult
+    public mutating func insert(_ item: ClipboardItem) -> UUID {
+        if let index = items.firstIndex(where: { $0.fingerprint == item.fingerprint }) {
+            var existing = items.remove(at: index)
+            existing.date = item.date
+            existing.sourceName = item.sourceName ?? existing.sourceName
+            items.insert(existing, at: 0)
+            return existing.id
+        }
+        items.insert(item, at: 0)
+        trim()
+        return item.id
+    }
+
+    public mutating func remove(_ id: UUID) {
+        items.removeAll { $0.id == id }
+    }
+
+    public mutating func togglePin(_ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].pinned.toggle()
+        trim()
+    }
+
+    /// Forgets everything that is not pinned.
+    public mutating func clearUnpinned() {
+        items.removeAll { !$0.pinned }
+    }
+
+    public mutating func setLimit(_ limit: Int) {
+        self.limit = limit
+        trim()
+    }
+
+    private mutating func trim() {
+        var kept = 0
+        items = items.filter { item in
+            if item.pinned { return true }
+            kept += 1
+            return kept <= limit
+        }
+    }
+}
+
+/// What was found on the clipboard, before it becomes an item.
+public enum ClipboardContent: Equatable, Sendable {
+    case text(String)
+    case files([String])
+    case image(Data)
+}
+
+/// Decides what may be remembered. Pure, so it is tested directly.
+public enum ClipboardRules {
+    /// Longer text than this is left out of the history (it still pastes normally).
+    public static let maxTextLength = 200_000
+    public static let maxImageBytes = 20_000_000
+
+    /// Markers that apps put on clipboard contents that should not be recorded:
+    /// passwords, one-time contents and contents nobody copied by hand.
+    static let privateTypes: Set<String> = [
+        "org.nspasteboard.ConcealedType",
+        "org.nspasteboard.TransientType",
+        "org.nspasteboard.AutoGeneratedType",
+        "com.agilebits.onepassword",
+        "de.petermaurer.TransientPasteboardType",
+        "com.typeit4me.clipping",
+    ]
+
+    /// Password managers, excluded even if they forget to mark what they copy.
+    public static let defaultExcludedApps: [String] = [
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "com.dashlane.dashlanephonefinal",
+        "com.lastpass.LastPass",
+        "org.keepassxc.keepassxc",
+        "in.sinew.Enpass-Desktop",
+    ]
+
+    public static func isPrivate(types: [String]) -> Bool {
+        types.contains(where: privateTypes.contains)
+    }
+
+    /// A single web or mail address with nothing around it.
+    public static func isLink(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 2_000, !trimmed.contains(where: \.isWhitespace),
+              let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "mailto" { return true }
+        return (scheme == "http" || scheme == "https") && url.host?.isEmpty == false
+    }
+
+    /// Whether `content` is worth remembering at all.
+    public static func accepts(_ content: ClipboardContent) -> Bool {
+        switch content {
+        case .text(let text):
+            return text.utf16.count <= maxTextLength
+                && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .files(let paths): return !paths.isEmpty
+        case .image(let data): return !data.isEmpty && data.count <= maxImageBytes
+        }
+    }
+}

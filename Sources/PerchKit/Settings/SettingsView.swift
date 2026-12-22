@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var modules: ModuleStore
+    let hotkeys: HotkeyCenter
 
     var body: some View {
         TabView {
@@ -11,6 +12,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             ModulesPane(modules: modules)
                 .tabItem { Label("Modules", systemImage: "square.grid.2x2") }
+            ShortcutsPane(hotkeys: hotkeys, modules: modules)
+                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
             AppearancePane(settings: settings)
                 .tabItem { Label("Appearance", systemImage: "paintpalette") }
             DisplaysPane(settings: settings)

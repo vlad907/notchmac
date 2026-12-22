@@ -120,7 +120,9 @@ After trying Release 1 so far, the user named the features that matter most:
 1. **Spotify integration** (the Media module) — built next, ahead of System monitor, Shelf, Calendar and Tasks.
 2. **Window management** (window snap) — pulled forward from Release 4 to follow Media directly. It needs the Accessibility permission, which is a public API.
 
-Window snap was built on 2026-12-20 (drag a window toward the notch for layout tiles, or pick a layout in the Windows tab); awaiting an on-screen check.
+Window snap was built on 2026-12-20 (drag a window toward the notch for layout tiles, or pick a layout in the Windows tab); confirmed working by the user.
+
+On 2026-12-21 the user asked for the Windows PowerToys features they miss. Global shortcuts, keyboard window snapping and clipboard history were built. Moving windows between desktops was left out: macOS has no public API for it.
 
 Pomodoro is kept but off by default. Remaining Release 1 modules (System monitor, Shelf, Calendar, Tasks) follow window management unless the user reorders again.
 

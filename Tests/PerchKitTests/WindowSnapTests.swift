@@ -121,6 +121,7 @@ import Testing
 final class FakeWindow: WindowHandle {
     var frame: CGRect
     init(frame: CGRect) { self.frame = frame }
+    func isSame(as other: WindowHandle) -> Bool { self === other }
 }
 
 @MainActor
@@ -210,6 +211,13 @@ final class FakeOverlays: NotchOverlayPresenting {
     private let windows = FakeWindows()
     private let mouse = FakeMouse()
     private let overlays = FakeOverlays()
+    private let keys = FakeHotkeys()
+    private let displays = Displays()
+
+    @MainActor
+    final class Displays {
+        var extra: [SnapScreen] = []
+    }
     private let screen = SnapScreen(
         frame: CGRect(x: 0, y: 0, width: 1736, height: 1133),
         visibleFrame: CGRect(x: 0, y: 70, width: 1736, height: 1023)
@@ -228,9 +236,11 @@ final class FakeOverlays: NotchOverlayPresenting {
             storageDirectory: URL(fileURLWithPath: NSTemporaryDirectory()),
             scheduler: scheduler,
             overlays: overlays,
+            hotkeys: HotkeyCenter(registrar: keys, defaults: defaults),
             liveActivitySink: { _ in }
         )
-        return WindowSnapViewModel(context: context, windows: windows, mouse: mouse, screens: { [screen] })
+        let displays = displays
+        return WindowSnapViewModel(context: context, windows: windows, mouse: mouse, screens: { [screen] + displays.extra })
     }
 
     /// Presses on a window's title bar at (400, 600) and drags it far enough to be recognised.
@@ -424,6 +434,121 @@ final class FakeOverlays: NotchOverlayPresenting {
         scheduler.advance(by: 1)
         #expect(windows.applied.isEmpty)
         #expect(scheduler.pendingCount == 0)
+    }
+
+    // MARK: - Keyboard
+
+    private func press(_ command: SnapCommand) { keys.press(command.hotkey.defaultCombo!) }
+
+    private func focus(_ frame: CGRect) -> FakeWindow {
+        let window = FakeWindow(frame: frame)
+        windows.focused = window
+        return window
+    }
+
+    @Test func repeatingAShortcutStepsThroughHalfThirdAndTwoThirds() {
+        let model = makeModel()
+        model.activate()
+        let window = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
+        let widths = (0..<4).map { _ -> CGFloat in press(.left); return window.frame.width }
+        #expect(widths == [868, 579, 1157, 868])
+        #expect(window.frame.minX == 0)
+
+        // Changing direction starts again at a half.
+        press(.right)
+        #expect(window.frame == CGRect(x: 868, y: 40, width: 868, height: 1023))
+    }
+
+    @Test func aWindowMovedByHandStartsTheStepsAgain() {
+        let model = makeModel()
+        model.activate()
+        let window = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
+        press(.left)
+        window.frame = CGRect(x: 400, y: 300, width: 868, height: 700)
+        press(.left)
+        #expect(window.frame.width == 868)
+    }
+
+    @Test func restoreGoesBackToTheSizeBeforeTheFirstSnap() {
+        let model = makeModel()
+        model.activate()
+        let original = CGRect(x: 300, y: 200, width: 500, height: 400)
+        let window = focus(original)
+        press(.left)
+        press(.fill)
+        press(.bottomRight)
+        #expect(window.frame == CGRect(x: 868, y: 552, width: 868, height: 511))
+        press(.restore)
+        #expect(window.frame == original)
+
+        // Nothing left to restore.
+        let count = windows.applied.count
+        press(.restore)
+        #expect(windows.applied.count == count)
+    }
+
+    @Test func eachWindowRemembersItsOwnSize() {
+        let model = makeModel()
+        model.activate()
+        let first = focus(CGRect(x: 10, y: 50, width: 500, height: 400))
+        press(.left)
+        let second = focus(CGRect(x: 700, y: 90, width: 600, height: 300))
+        press(.right)
+        windows.focused = first
+        press(.restore)
+        #expect(first.frame == CGRect(x: 10, y: 50, width: 500, height: 400))
+        #expect(second.frame.minX == 868)
+    }
+
+    @Test func aWindowSnappedByDraggingCanBeRestored() {
+        let model = makeModel()
+        model.activate()
+        let window = beginWindowDrag()
+        mouse.send(.dragged, 670, 1070)
+        mouse.send(.up, 670, 1070)
+        scheduler.advance(by: 0.1)
+        windows.focused = window
+        press(.restore)
+        #expect(window.frame == CGRect(x: 200, y: 500, width: 800, height: 600))
+    }
+
+    @Test func movingToAnotherDisplayKeepsTheWindowsShareOfIt() {
+        displays.extra = [SnapScreen(
+            frame: CGRect(x: 1736, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 1736, y: 0, width: 1920, height: 1055)
+        )]
+        let model = makeModel()
+        model.activate()
+        let window = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
+        press(.left)
+        press(.nextDisplay)
+        #expect(window.frame == CGRect(x: 1736, y: 78, width: 960, height: 1055))
+
+        // Still counts as snapped there, so repeating steps on.
+        press(.left)
+        #expect(window.frame == CGRect(x: 1736, y: 78, width: 640, height: 1055))
+        press(.nextDisplay)
+        #expect(window.frame.minX == 0)
+    }
+
+    @Test func withOneDisplayMovingDoesNothing() {
+        let model = makeModel()
+        model.activate()
+        _ = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
+        press(.nextDisplay)
+        #expect(windows.applied.isEmpty)
+    }
+
+    @Test func shortcutsAreReleasedWithTheModuleAndNeedPermission() {
+        windows.isTrusted = false
+        let model = makeModel()
+        model.activate()
+        #expect(keys.handlers.count == SnapCommand.allCases.count)
+        _ = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
+        press(.left)
+        #expect(windows.applied.isEmpty)
+        model.deactivate()
+        #expect(keys.handlers.isEmpty)
     }
 
     @Test func aLayoutButtonPlacesTheFrontWindow() {

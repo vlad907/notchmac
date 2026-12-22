@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A system permission a module may need. Listed in the descriptor so Settings
@@ -67,13 +68,36 @@ public struct LiveActivity: Identifiable {
 /// normal collapsed/expanded states: for example layout tiles while a window is
 /// being dragged. It appears below the notch at `contentSize`.
 public struct NotchOverlay {
+    /// Lets an overlay be used from the keyboard.
+    public struct Keyboard {
+        /// Gets every key press while the overlay is up. Returns whether it used it.
+        public var onKey: @MainActor (NSEvent) -> Bool
+        /// Called when the overlay loses the keyboard, for example because the
+        /// user clicked in another window. The overlay should dismiss itself.
+        public var onFocusLost: @MainActor () -> Void
+
+        public init(onKey: @escaping @MainActor (NSEvent) -> Bool, onFocusLost: @escaping @MainActor () -> Void) {
+            self.onKey = onKey
+            self.onFocusLost = onFocusLost
+        }
+    }
+
     public let id: String
     public var contentSize: CGSize
     public var view: AnyView
+    /// When set, the overlay takes the keyboard while it is up. The app the user
+    /// was in stays the active one.
+    public var keyboard: Keyboard?
 
-    public init<Content: View>(id: String, contentSize: CGSize, @ViewBuilder content: () -> Content) {
+    public init<Content: View>(
+        id: String,
+        contentSize: CGSize,
+        keyboard: Keyboard? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
         self.id = id
         self.contentSize = contentSize
+        self.keyboard = keyboard
         self.view = AnyView(content())
     }
 }
@@ -131,6 +155,7 @@ public final class ModuleContext {
     public let now: () -> Date
     /// Shows module-driven overlays in the notch. `nil` when there is no shell (tests).
     public private(set) weak var overlays: NotchOverlayPresenting?
+    private let hotkeys: HotkeyCenter?
 
     private let liveActivitySink: (LiveActivity?) -> Void
 
@@ -141,10 +166,12 @@ public final class ModuleContext {
         scheduler: Scheduling,
         now: @escaping () -> Date = Date.init,
         overlays: NotchOverlayPresenting? = nil,
+        hotkeys: HotkeyCenter? = nil,
         liveActivitySink: @escaping (LiveActivity?) -> Void
     ) {
         self.now = now
         self.overlays = overlays
+        self.hotkeys = hotkeys
         self.moduleID = moduleID
         self.defaults = ModuleDefaults(store: defaults, moduleID: moduleID)
         self.storageDirectory = storageDirectory
@@ -156,6 +183,21 @@ public final class ModuleContext {
     /// collapsed strip. Call from `activate()` or later, not from `init`.
     public func setLiveActivity(_ activity: LiveActivity?) {
         liveActivitySink(activity)
+    }
+
+    /// Offers a global shortcut, which the user can change or clear in Settings.
+    /// Call from `activate()`, and `removeHotkeys()` from `deactivate()`.
+    public func addHotkey(_ action: HotkeyAction, handler: @escaping @MainActor () -> Void) {
+        hotkeys?.add(action, moduleID: moduleID, handler: handler)
+    }
+
+    public func removeHotkeys() {
+        hotkeys?.removeAll(moduleID: moduleID)
+    }
+
+    /// The combination currently set for one of this module's shortcuts.
+    public func hotkeyDisplay(_ actionID: String) -> String? {
+        hotkeys?.entries.first { $0.id == "\(moduleID).\(actionID)" }?.combo?.display
     }
 
     @discardableResult

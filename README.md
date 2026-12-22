@@ -2,7 +2,7 @@
 
 A modular productivity hub that lives in the notch area of the Mac screen. Menu bar agent, no Dock icon, all data local.
 
-Status: shell, module system, Media (Spotify and Apple Music), Windows (snapping) and Pomodoro are built. Requirements are in [.claude/prds/perch.prd.md](.claude/prds/perch.prd.md), the plan in [.claude/plans/perch.plan.md](.claude/plans/perch.plan.md).
+Status: shell, module system, Media (Spotify and Apple Music), Windows (snapping), Clipboard (history) and Pomodoro are built. Requirements are in [.claude/prds/perch.prd.md](.claude/prds/perch.prd.md), the plan in [.claude/plans/perch.plan.md](.claude/plans/perch.plan.md).
 
 ## Requirements
 
@@ -120,8 +120,28 @@ context.setLiveActivity(
 6. If the module needs a permission, list it in the descriptor and request it in `activate()`, which runs only once the user has enabled the module. Show a clear state in the view if it is refused.
 7. Put the logic in a view model and test it with `ManualScheduler` and a throwaway `UserDefaults` suite; `PlaceholderViewModelTests` is the smallest example.
 
+## Keyboard shortcuts
+
+All of these can be changed or cleared in Settings → Shortcuts, and work in every app.
+
+| Shortcut | Action |
+|---|---|
+| ⌃⌥← / ⌃⌥→ | Left / right half; press again for a third, then two thirds |
+| ⌃⌥↑ / ⌃⌥↓ | Fill the screen / restore the previous size |
+| ⌃⌥U, I, J, K | Top left, top right, bottom left, bottom right corner |
+| ⌃⌥⇧← / ⌃⌥⇧→ | Move the window to the previous / next display |
+| ⌘⇧V | Clipboard history: type to search, arrows and Return or ⌘1–9 to paste |
+
+A module offers a shortcut with `context.addHotkey(_:handler:)` in `activate()` and releases them with `context.removeHotkeys()` in `deactivate()`.
+
+## Clipboard privacy
+
+The history stays on this Mac, in `~/Library/Application Support/Perch/Modules/clipboard`, unencrypted, readable by your user only and left out of backups. Contents an app marks as private and anything copied from known password managers are not read. A setting keeps the history in memory only.
+
 ## Known limits
 
-- Ad-hoc signed and not notarized. macOS may ask again for a permission after a rebuild.
+- Not notarized. Without the local signing identity, macOS may ask again for a permission after a rebuild.
+- Clipboard history keeps plain text, links, images and files; text formatting is not kept.
+- Moving a window to another desktop (Space) has no public API and is not offered.
 - Checked on one Apple Silicon MacBook with a notch. The simulated notch, external displays and Intel are covered by unit tests only. Settings → Appearance can force the simulated notch.
 - "Hide from screenshots and recordings" uses the public window sharing setting, which newer system capture tools may not fully honour.

@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import CoreGraphics
 
 /// A place a window can be snapped to, as a fraction of the screen's usable area.
@@ -30,6 +31,62 @@ public struct SnapLayout: Identifiable, Equatable, Sendable {
         SnapLayout("left-two-thirds", "Left two thirds", x: 0, y: 0, w: 2 * third, h: 1),
         SnapLayout("right-two-thirds", "Right two thirds", x: third, y: 0, w: 2 * third, h: 1),
     ]
+}
+
+/// What can be done to the focused window from the keyboard.
+public enum SnapCommand: String, CaseIterable, Sendable {
+    case left, right, fill, restore
+    case topLeft, topRight, bottomLeft, bottomRight
+    case previousDisplay, nextDisplay
+
+    /// The layouts this command steps through when it is repeated.
+    var layoutIDs: [String] {
+        switch self {
+        case .left: return ["left-half", "left-third", "left-two-thirds"]
+        case .right: return ["right-half", "right-third", "right-two-thirds"]
+        case .fill: return ["maximize"]
+        case .topLeft: return ["top-left"]
+        case .topRight: return ["top-right"]
+        case .bottomLeft: return ["bottom-left"]
+        case .bottomRight: return ["bottom-right"]
+        case .restore, .previousDisplay, .nextDisplay: return []
+        }
+    }
+
+    var hotkey: HotkeyAction {
+        HotkeyAction(id: rawValue, title: title, defaultCombo: defaultCombo)
+    }
+
+    private var title: String {
+        switch self {
+        case .left: return "Left side (repeat for ⅓, ⅔)"
+        case .right: return "Right side (repeat for ⅓, ⅔)"
+        case .fill: return "Fill screen"
+        case .restore: return "Restore previous size"
+        case .topLeft: return "Top left corner"
+        case .topRight: return "Top right corner"
+        case .bottomLeft: return "Bottom left corner"
+        case .bottomRight: return "Bottom right corner"
+        case .previousDisplay: return "Move to previous display"
+        case .nextDisplay: return "Move to next display"
+        }
+    }
+
+    private var defaultCombo: KeyCombo {
+        switch self {
+        case .left: return KeyCombo(kVK_LeftArrow, [.control, .option])
+        case .right: return KeyCombo(kVK_RightArrow, [.control, .option])
+        case .fill: return KeyCombo(kVK_UpArrow, [.control, .option])
+        case .restore: return KeyCombo(kVK_DownArrow, [.control, .option])
+        // U I over J K: the corners, as they sit on the keyboard.
+        case .topLeft: return KeyCombo(kVK_ANSI_U, [.control, .option])
+        case .topRight: return KeyCombo(kVK_ANSI_I, [.control, .option])
+        case .bottomLeft: return KeyCombo(kVK_ANSI_J, [.control, .option])
+        case .bottomRight: return KeyCombo(kVK_ANSI_K, [.control, .option])
+        case .previousDisplay: return KeyCombo(kVK_LeftArrow, [.control, .option, .shift])
+        case .nextDisplay: return KeyCombo(kVK_RightArrow, [.control, .option, .shift])
+        }
+    }
 }
 
 /// A display, in global AppKit coordinates (origin at the bottom-left of the primary display).
@@ -129,6 +186,40 @@ public enum SnapGeometry {
         let height = min(size.height, visible.height)
         let x = min(max(screen.frame.midX - width / 2, visible.minX), visible.maxX - width)
         return CGRect(x: x.rounded(), y: (primaryHeight - visible.maxY).rounded(), width: width, height: height)
+    }
+
+    /// Whether two frames are the same for practical purposes. Some apps round
+    /// their size (terminals to whole characters), so an exact match is too strict.
+    public static func isNear(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 30) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+    }
+
+    /// Carries a window's frame (top-left coordinates) to another display,
+    /// keeping its place and share of the usable area.
+    public static func movedFrame(_ frame: CGRect, from: SnapScreen, to: SnapScreen, primaryHeight: CGFloat) -> CGRect {
+        let source = from.visibleFrame, target = to.visibleFrame
+        guard source.width > 0, source.height > 0 else { return frame }
+        let scaleX = target.width / source.width, scaleY = target.height / source.height
+        let width = min(frame.width * scaleX, target.width)
+        let height = min(frame.height * scaleY, target.height)
+        let targetTop = primaryHeight - target.maxY
+        let x = target.minX + (frame.minX - source.minX) * scaleX
+        let y = targetTop + (frame.minY - (primaryHeight - source.maxY)) * scaleY
+        return CGRect(
+            x: min(max(x, target.minX), target.maxX - width).rounded(),
+            y: min(max(y, targetTop), targetTop + target.height - height).rounded(),
+            width: width.rounded(),
+            height: height.rounded()
+        )
+    }
+
+    /// The display `offset` places along from `screen`, ordered left to right
+    /// and wrapping round. `nil` when there is only one.
+    public static func neighbour(of screen: SnapScreen, offset: Int, in screens: [SnapScreen]) -> SnapScreen? {
+        let ordered = screens.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
+        guard ordered.count > 1, let index = ordered.firstIndex(of: screen) else { return nil }
+        return ordered[(index + offset + ordered.count) % ordered.count]
     }
 
     /// The display holding the centre of a window given in top-left coordinates.
