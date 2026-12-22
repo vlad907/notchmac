@@ -58,30 +58,105 @@ struct MediaArtwork: View {
 }
 
 /// Small bars that move while music plays and rest when it is paused.
+///
+/// They are on screen for as long as music plays, so the movement is handed to
+/// Core Animation: the system runs it and Perch does no work per frame.
 struct EqualizerBars: View {
     let isPlaying: Bool
     @Environment(\.perchAccent) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.16, paused: !isPlaying)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(0..<4, id: \.self) { index in
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: 2.5, height: 13 * height(index, at: time))
-                }
-            }
-            .frame(height: 13, alignment: .bottom)
+        EqualizerLayers(color: NSColor(accent), isAnimating: isPlaying && !reduceMotion)
+            .frame(width: EqualizerLayerView.size.width, height: EqualizerLayerView.size.height)
             .opacity(isPlaying ? 1 : 0.45)
+            .accessibilityElement()
+            .accessibilityLabel(isPlaying ? "Playing" : "Paused")
+    }
+}
+
+private struct EqualizerLayers: NSViewRepresentable {
+    let color: NSColor
+    let isAnimating: Bool
+
+    func makeNSView(context: Context) -> EqualizerLayerView { EqualizerLayerView() }
+
+    func updateNSView(_ view: EqualizerLayerView, context: Context) {
+        view.update(color: color, isAnimating: isAnimating)
+    }
+}
+
+final class EqualizerLayerView: NSView {
+    static let size = CGSize(width: 16, height: 13)
+    private static let barWidth: CGFloat = 2.5
+    private static let animationKey = "bounce"
+    /// Heights each bar passes through, as a share of the full height, and the
+    /// seconds it takes. Different lengths keep the bars from moving in step.
+    private static let patterns: [(heights: [CGFloat], duration: CFTimeInterval)] = [
+        ([0.35, 0.9, 0.5, 1.0, 0.35], 1.10),
+        ([0.80, 0.4, 1.0, 0.55, 0.80], 0.90),
+        ([0.50, 1.0, 0.35, 0.75, 0.50], 1.25),
+        ([1.00, 0.5, 0.8, 0.35, 1.00], 1.00),
+    ]
+
+    private let bars: [CALayer] = patterns.map { _ in CALayer() }
+    private(set) var isAnimating = false
+
+    /// How many bars are moving at the moment.
+    var animatedBarCount: Int { bars.filter { $0.animation(forKey: Self.animationKey) != nil }.count }
+
+    init() {
+        super.init(frame: CGRect(origin: .zero, size: Self.size))
+        wantsLayer = true
+        for (index, bar) in bars.enumerated() {
+            bar.anchorPoint = CGPoint(x: 0.5, y: 0)
+            bar.position = CGPoint(x: Self.barWidth / 2 + CGFloat(index) * (Self.barWidth + 2), y: 0)
+            bar.bounds = CGRect(x: 0, y: 0, width: Self.barWidth, height: Self.size.height * 0.3)
+            bar.cornerRadius = Self.barWidth / 2
+            layer?.addSublayer(bar)
         }
-        .accessibilityLabel(isPlaying ? "Playing" : "Paused")
     }
 
-    private func height(_ index: Int, at time: TimeInterval) -> Double {
-        guard isPlaying else { return 0.3 }
-        let phase = time * (5.5 + Double(index) * 1.7) + Double(index) * 1.3
-        return 0.3 + 0.7 * abs(sin(phase))
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var intrinsicContentSize: NSSize { Self.size }
+    /// Clicks belong to whatever the bars are drawn on.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Core Animation drops animations from layers that leave the screen.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyAnimation()
+    }
+
+    func update(color: NSColor, isAnimating: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bars.forEach { $0.backgroundColor = color.cgColor }
+        CATransaction.commit()
+        guard isAnimating != self.isAnimating else { return }
+        self.isAnimating = isAnimating
+        applyAnimation()
+    }
+
+    private func applyAnimation() {
+        for (bar, pattern) in zip(bars, Self.patterns) {
+            guard isAnimating, window != nil else {
+                bar.removeAnimation(forKey: Self.animationKey)
+                continue
+            }
+            guard bar.animation(forKey: Self.animationKey) == nil else { continue }
+            let animation = CAKeyframeAnimation(keyPath: "bounds.size.height")
+            animation.values = pattern.heights.map { $0 * Self.size.height }
+            animation.duration = pattern.duration
+            animation.calculationMode = .cubic
+            animation.repeatCount = .infinity
+            animation.isRemovedOnCompletion = false
+            // The bars are tiny; a full-rate display would be wasted on them.
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 15)
+            bar.add(animation, forKey: Self.animationKey)
+        }
     }
 }
 

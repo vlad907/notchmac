@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import PerchKit
 
@@ -522,5 +522,26 @@ final class FakeMediaNotifications: MediaNotificationSource {
         #expect(MediaProgressBar.fraction(position: 50, duration: 200) == 0.25)
         #expect(MediaProgressBar.fraction(position: 500, duration: 200) == 1)
         #expect(MediaProgressBar.fraction(position: nil, duration: 200) == 0)
+    }
+}
+
+@MainActor
+@Suite struct EqualizerBarsTests {
+    @Test func barsMoveOnlyWhilePlayingAndOnScreen() {
+        let bars = EqualizerLayerView()
+        bars.update(color: .orange, isAnimating: true)
+        #expect(bars.animatedBarCount == 0)
+
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 50, height: 50), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(bars)
+        #expect(bars.animatedBarCount == 4)
+
+        bars.update(color: .orange, isAnimating: false)
+        #expect(bars.animatedBarCount == 0)
+        bars.update(color: .orange, isAnimating: true)
+        #expect(bars.animatedBarCount == 4)
+        bars.removeFromSuperview()
+        #expect(bars.animatedBarCount == 0)
     }
 }
