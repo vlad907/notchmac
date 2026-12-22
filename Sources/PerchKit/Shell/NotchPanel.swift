@@ -55,9 +55,11 @@ final class NotchPanel: NSPanel {
     }
 }
 
-/// Container that reports pointer enter/exit and right-clicks for the panel.
+/// Container that reports pointer enter/move/exit and right-clicks for the panel.
 final class NotchTrackingView: NSView {
-    var onEnter: (() -> Void)?
+    /// Points are in screen coordinates: the panel resizes under the pointer.
+    var onEnter: ((CGPoint) -> Void)?
+    var onMove: ((CGPoint) -> Void)?
     var onExit: (() -> Void)?
     var onRightClick: ((NSEvent) -> Void)?
 
@@ -70,7 +72,7 @@ final class NotchTrackingView: NSView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -78,7 +80,8 @@ final class NotchTrackingView: NSView {
         trackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) { onEnter?() }
+    override func mouseEntered(with event: NSEvent) { onEnter?(NSEvent.mouseLocation) }
+    override func mouseMoved(with event: NSEvent) { onMove?(NSEvent.mouseLocation) }
     override func mouseExited(with event: NSEvent) { onExit?() }
     override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
 }

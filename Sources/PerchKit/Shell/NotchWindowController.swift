@@ -77,6 +77,8 @@ final class NotchWindowController {
 
     func close() {
         cancellables.removeAll()
+        viewModel.pointerOverNotch = nil
+        viewModel.pointerExited()
         panel.orderOut(nil)
         panel.contentView = nil
         panel.close()
@@ -146,7 +148,8 @@ final class NotchWindowController {
 
     private func buildContent() {
         let container = NotchTrackingView(frame: .zero)
-        container.onEnter = { [weak viewModel] in viewModel?.pointerEntered() }
+        container.onEnter = { [weak viewModel] in viewModel?.pointerEntered(at: $0) }
+        container.onMove = { [weak viewModel] in viewModel?.pointerMoved(to: $0) }
         container.onExit = { [weak viewModel] in viewModel?.pointerExited() }
         container.onRightClick = { [weak self, weak container] event in
             guard let self, let container else { return }
@@ -169,6 +172,12 @@ final class NotchWindowController {
     }
 
     private func bind() {
+        viewModel.pointerOverNotch = { [weak self] in
+            guard let self else { return nil }
+            let point = NSEvent.mouseLocation
+            // The very top row of the screen lies on the frame's edge.
+            return self.panel.frame.insetBy(dx: 0, dy: -1).contains(point) ? point : nil
+        }
         viewModel.willExpand = { [weak self] in
             guard let self else { return }
             // Every expansion starts on the default module.

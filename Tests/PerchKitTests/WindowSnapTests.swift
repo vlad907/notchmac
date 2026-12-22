@@ -898,7 +898,7 @@ final class FakeOverlays: NotchOverlayPresenting {
         // Leaving and coming back works as usual.
         model.pointerExited()
         model.pointerEntered()
-        scheduler.advance(by: 0.2)
+        scheduler.advance(by: NotchViewModel.Timing().hoverDwell)
         #expect(model.isExpanded)
     }
 

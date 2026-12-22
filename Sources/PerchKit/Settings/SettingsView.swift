@@ -45,7 +45,7 @@ private struct GeneralPane: View {
             }
 
             Section {
-                Toggle("Expand when the pointer hovers over the notch", isOn: $settings.expandOnHover)
+                Toggle("Expand when the pointer rests on the notch", isOn: $settings.expandOnHover)
                 Text("When off, click the notch to expand it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
