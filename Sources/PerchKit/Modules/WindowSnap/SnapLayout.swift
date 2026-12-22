@@ -130,8 +130,9 @@ public enum SnapCommand: String, CaseIterable, Sendable {
         case .bottomRight: return KeyCombo(kVK_ANSI_K, [.control, .option])
         case .previousDisplay: return KeyCombo(kVK_LeftArrow, [.control, .option, .shift])
         case .nextDisplay: return KeyCombo(kVK_RightArrow, [.control, .option, .shift])
-        case .nextWindow: return KeyCombo(kVK_Tab, [.control])
-        case .previousWindow: return KeyCombo(kVK_Tab, [.control, .shift])
+        // Not ⌃⇥, which browsers, Terminal and Finder use for their tabs.
+        case .nextWindow: return KeyCombo(kVK_Tab, [.option])
+        case .previousWindow: return KeyCombo(kVK_Tab, [.option, .shift])
         }
     }
 }

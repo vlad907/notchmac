@@ -128,7 +128,7 @@ final class FakeWindow: WindowHandle {
 
 @MainActor
 final class FakeModifiers: ModifierWatching {
-    var held: KeyCombo.Modifiers = [.control]
+    var held: KeyCombo.Modifiers = [.option]
     var handler: (@MainActor (KeyCombo.Modifiers) -> Void)?
     func start(handler: @escaping @MainActor (KeyCombo.Modifiers) -> Void) -> ScheduledTask {
         self.handler = handler
@@ -720,7 +720,7 @@ final class FakeOverlays: NotchOverlayPresenting {
         press(.previousWindow)
         #expect(model.switchIndex == 2)
         // ⇧ coming and going does not count as letting go.
-        modifiers.handler?([.control, .shift])
+        modifiers.handler?([.option, .shift])
         #expect(windows.forward.isEmpty)
         letGo()
         #expect(windows.forward.count == 1 && windows.focused === all[2])
@@ -759,7 +759,7 @@ final class FakeOverlays: NotchOverlayPresenting {
         let before = keys.handlers.count
         press(.nextWindow)
         #expect(keys.handlers.count == before + 2)
-        keys.press(KeyCombo(kVK_Escape, [.control]))
+        keys.press(KeyCombo(kVK_Escape, [.option]))
         #expect(windows.forward.isEmpty && !overlays.isShowing)
         #expect(keys.handlers.count == before && modifiers.handler == nil)
 
@@ -768,7 +768,7 @@ final class FakeOverlays: NotchOverlayPresenting {
         #expect(keys.handlers.isEmpty && modifiers.handler == nil && windows.activated == nil)
     }
 
-    private func pressAdd() { keys.press(KeyCombo(kVK_Return, [.control])) }
+    private func pressAdd() { keys.press(KeyCombo(kVK_Return, [.option])) }
 
     @Test func returnAddsTheHighlightedWindowToTheGroup() {
         let model = makeModel()

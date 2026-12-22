@@ -131,7 +131,7 @@ All of these can be changed or cleared in Settings → Shortcuts, and work in ev
 | ⌃⌥↓ | One step down: full size, normal size, minimised; or half, bottom quarter, minimised. ⌃⌥↑ straight after brings the window back |
 | ⌃⌥U, I, J, K | Top left, top right, bottom left, bottom right corner |
 | ⌃⌥⇧← / ⌃⌥⇧→ | Move the window to the previous / next display |
-| ⌃⇥ / ⌃⇧⇥ | Hold ⌃ and tap ⇥ to pick a window on this desktop, last used first; let go to switch. ↩ adds the highlighted window to the current Stage Manager group, esc cancels. Takes ⌃⇥ from apps that use it for tabs; change it in Settings > Shortcuts |
+| ⌥⇥ / ⌥⇧⇥ | Hold ⌥ and tap ⇥ to pick a window on this desktop, last used first; let go to switch. ↩ adds the highlighted window to the current Stage Manager group, esc cancels. |
 | ⌃⌥/ | Cheat sheet of every shortcut in effect (also in the menu bar menu) |
 | ⌘⇧V | Clipboard history: type to search, arrows and Return or ⌘1–9 to paste |
 
