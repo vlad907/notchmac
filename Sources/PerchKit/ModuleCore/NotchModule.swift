@@ -195,6 +195,15 @@ public final class ModuleContext {
         hotkeys?.removeAll(moduleID: moduleID)
     }
 
+    /// Takes a key only until the returned token is cancelled.
+    func borrowKey(_ combo: KeyCombo, handler: @escaping @MainActor () -> Void) -> ScheduledTask? {
+        hotkeys?.borrow(combo, handler: handler)
+    }
+
+    func hotkeyCombo(_ actionID: String) -> KeyCombo? {
+        hotkeys?.entries.first { $0.id == "\(moduleID).\(actionID)" }?.combo
+    }
+
     /// The combination currently set for one of this module's shortcuts.
     public func hotkeyDisplay(_ actionID: String) -> String? {
         hotkeys?.entries.first { $0.id == "\(moduleID).\(actionID)" }?.combo?.display

@@ -131,7 +131,7 @@ All of these can be changed or cleared in Settings → Shortcuts, and work in ev
 | ⌃⌥↓ | One step down: full size, normal size, minimised; or half, bottom quarter, minimised. ⌃⌥↑ straight after brings the window back |
 | ⌃⌥U, I, J, K | Top left, top right, bottom left, bottom right corner |
 | ⌃⌥⇧← / ⌃⌥⇧→ | Move the window to the previous / next display |
-| ⌃⌥⇥ / ⌃⌥⇧⇥ | Next / previous window on this desktop, including those at the side in Stage Manager |
+| ⌃⇥ / ⌃⇧⇥ | Hold ⌃ and tap ⇥ to pick a window on this desktop, last used first; let go to switch. ↩ adds the highlighted window to the current Stage Manager group, esc cancels. Takes ⌃⇥ from apps that use it for tabs; change it in Settings > Shortcuts |
 | ⌃⌥/ | Cheat sheet of every shortcut in effect (also in the menu bar menu) |
 | ⌘⇧V | Clipboard history: type to search, arrows and Return or ⌘1–9 to paste |
 
@@ -147,6 +147,7 @@ The history stays on this Mac, in `~/Library/Application Support/Perch/Modules/c
 
 ## Known limits
 
+- Stage Manager has no API for its groups. Perch finds a window's thumbnail through Accessibility and Shift-clicks it, so adding to a group needs the strip to be visible and could break in a macOS update.
 - The waveform follows fixed patterns, not the sound. Following the sound would need permission to record the Mac's audio.
 - On a MacBook with a Dynamic Island, macOS shows the playing song in the same spot. Turn it off in System Settings → Menu Bar → Live Activities → Now Playing.
 - Not notarized. Without the local signing identity, macOS may ask again for a permission after a rebuild.

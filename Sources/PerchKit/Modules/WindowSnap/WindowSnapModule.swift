@@ -135,7 +135,7 @@ struct WindowSnapView: View {
             Text("Perch needs Accessibility access")
                 .font(.system(size: 15, weight: .semibold, design: .rounded))
                 .foregroundStyle(DesignTokens.textPrimary)
-            Text("macOS only lets an app move other apps' windows with the Accessibility permission. Perch uses it for snapping and nothing else.")
+            Text("macOS only lets an app move other apps' windows with the Accessibility permission. Perch uses it to move, switch and group windows, and nothing else.")
                 .font(DesignTokens.bodyFont)
                 .foregroundStyle(DesignTokens.textSecondary)
                 .multilineTextAlignment(.center)
@@ -151,7 +151,7 @@ struct WindowSnapView: View {
     }
 }
 
-/// The row of icons shown for a moment while stepping through windows.
+/// The row of icons shown while choosing a window with the keyboard.
 struct WindowSwitcherView: View {
     @ObservedObject var model: WindowSnapViewModel
     @Environment(\.perchAccent) private var accent
@@ -160,7 +160,7 @@ struct WindowSwitcherView: View {
     static let maxShown = 11
 
     static func size(count: Int) -> CGSize {
-        CGSize(width: max(300, CGFloat(min(count, maxShown)) * cell), height: cell + 24)
+        CGSize(width: max(300, CGFloat(min(count, maxShown)) * cell), height: cell + 42)
     }
 
     /// With many windows, only those around the current one.
@@ -193,8 +193,22 @@ struct WindowSwitcherView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            Text(note)
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(DesignTokens.textSecondary)
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var note: String {
+        switch model.grouping {
+        case .adding: return "Adding…"
+        case .added: return "Added to this group"
+        case .alreadyHere: return "Already in this group"
+        case .failed: return "Couldn't add it to this group"
+        case nil: return model.canGroup ? "↩ Add to this group    esc Cancel" : "esc Cancel"
+        }
     }
 
     @ViewBuilder

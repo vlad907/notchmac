@@ -38,6 +38,11 @@ struct CheatSheet: Equatable {
         Row(keys: "⌘⌫", title: "Delete"),
     ])
 
+    private static let switcherSection = Section(title: "While switching windows", rows: [
+        Row(keys: "↩", title: "Add to this group (Stage Manager)"),
+        Row(keys: "esc", title: "Cancel"),
+    ])
+
     @MainActor
     init(entries: [HotkeyCenter.Entry], order: [String], title: (String) -> String?) {
         var sections: [Section] = []
@@ -47,6 +52,8 @@ struct CheatSheet: Equatable {
                 .compactMap { entry in entry.combo.map { Row(keys: $0.display, title: entry.action.title) } }
             guard !rows.isEmpty else { continue }
             sections.append(Section(title: id == Self.shellID ? PerchInfo.name : title(id) ?? id, rows: rows))
+            if entries.contains(where: { $0.id == "\(WindowSnapModule.descriptor.id).nextWindow" && $0.status == .active }),
+               id == WindowSnapModule.descriptor.id { sections.append(Self.switcherSection) }
             if id == ClipboardModule.descriptor.id { sections.append(Self.pickerSection) }
         }
         // Each section goes in whichever column is shorter so far.

@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Combine
 import CoreGraphics
 import SwiftUI
@@ -43,6 +44,7 @@ final class WindowSnapViewModel: ObservableObject {
     private let context: ModuleContext
     private let windows: WindowControlling
     private let mouse: MouseDragSource
+    private let modifiers: ModifierWatching
     private let pointer: @MainActor () -> CGPoint
     private let screens: @MainActor () -> [SnapScreen]
 
@@ -75,28 +77,44 @@ final class WindowSnapViewModel: ObservableObject {
     private var minimized: (window: WindowHandle, at: Date)?
     static let unminimizeWindow: TimeInterval = 3
 
-    /// The windows being stepped through, for the row of icons.
+    /// The windows to choose from while the switcher shows, last used first.
     @Published private(set) var switchList: [SwitchableWindow] = []
     @Published private(set) var switchIndex = 0
-    /// Keeps the windows in one order from press to press. Apps list theirs
-    /// front to back, which changes with every step.
-    private var ring: [WindowHandle] = []
-    private var lastSwitch: (window: WindowHandle, at: Date)?
-    private var hideSwitcher: ScheduledTask?
+    enum Grouping: Equatable { case adding, added, alreadyHere, failed }
+    /// What happened to the highlighted window when it was added to the group.
+    @Published private(set) var grouping: Grouping?
+
+    /// The switcher while it shows: the window in use when it opened, the keys
+    /// that keep it open, and what to let go of when it closes.
+    private struct Switching {
+        var start: (window: WindowHandle, number: CGWindowID?)?
+        var held: KeyCombo.Modifiers
+        var tasks: [ScheduledTask] = []
+    }
+    private var switching: Switching?
+    /// Windows in the order they were last used, with their numbers where known.
+    private var recent: [(window: WindowHandle, number: CGWindowID?)] = []
+    private var activations: ScheduledTask?
+    private var pendingNote: ScheduledTask?
+    static let activationSettle: TimeInterval = 0.5
+    private var pendingGroup: ScheduledTask?
     private var switcherID: String { context.moduleID + ".switcher" }
-    static let switcherDuration: TimeInterval = 1.2
-    /// An app takes a moment to come forward; until then the last window
-    /// switched to counts as the current one.
-    static let switchSettle: TimeInterval = 0.8
+    /// A window takes a moment to reach the side, so adding it is tried a few times.
+    static let groupRetry: TimeInterval = 0.2
+    static let groupAttempts = 6
+    /// Stage Manager's animation after adding one.
+    static let groupSettle: TimeInterval = 0.6
 
     init(
         context: ModuleContext,
         windows: WindowControlling? = nil,
         mouse: MouseDragSource? = nil,
+        modifiers: ModifierWatching? = nil,
         screens: @escaping @MainActor () -> [SnapScreen] = WindowSystem.screens,
         pointer: @escaping @MainActor () -> CGPoint = MediaSystem.pointerLocation
     ) {
         self.pointer = pointer
+        self.modifiers = modifiers ?? SystemModifierWatcher()
         self.context = context
         let windows = windows ?? AXWindowController()
         self.windows = windows
@@ -116,6 +134,9 @@ final class WindowSnapViewModel: ObservableObject {
         for command in SnapCommand.allCases {
             context.addHotkey(command.hotkey) { [weak self] in self?.perform(command) }
         }
+        activations = windows.onAppActivated { [weak self] in
+            self?.appActivated()
+        }
         refreshTrust()
         // Ask once, when the module is first switched on.
         if !isTrusted, !context.defaults.bool("askedForAccess", default: false) {
@@ -129,8 +150,13 @@ final class WindowSnapViewModel: ObservableObject {
         context.removeHotkeys()
         snapped = []
         minimized = nil
-        ring = []
-        lastSwitch = nil
+        recent = []
+        activations?.cancel()
+        activations = nil
+        pendingNote?.cancel()
+        pendingNote = nil
+        pendingGroup?.cancel()
+        pendingGroup = nil
         closeSwitcher()
         monitor?.cancel()
         monitor = nil
@@ -274,7 +300,7 @@ final class WindowSnapViewModel: ObservableObject {
             return
         }
         if command == .nextWindow || command == .previousWindow {
-            switchWindow(command == .nextWindow ? 1 : -1)
+            step(command)
             return
         }
         guard let (window, frame, screen) = focusedWindow() else { return }
@@ -308,29 +334,78 @@ final class WindowSnapViewModel: ObservableObject {
 
     // MARK: - Switching windows
 
-    /// Brings the next or previous window forward. Works the same with and
-    /// without Stage Manager, where it brings the window's group to the middle.
-    private func switchWindow(_ offset: Int) {
+    /// Whether there are groups to add windows to.
+    var canGroup: Bool { windows.hasStages }
+
+    /// Looks twice: an app that has only just come forward may not have its
+    /// window in place yet.
+    private func appActivated() {
+        guard windows.isTrusted else { return }
+        if switching == nil { noteActiveWindow() }
+        pendingNote?.cancel()
+        pendingNote = context.scheduler.schedule(after: Self.activationSettle) { [weak self] in
+            guard let self else { return }
+            self.pendingNote = nil
+            if self.switching == nil { self.noteActiveWindow() }
+        }
+    }
+
+    /// Moves the used window to the front of the order, and returns it.
+    @discardableResult
+    private func noteActiveWindow() -> (window: WindowHandle, number: CGWindowID?)? {
+        guard let window = windows.activeWindow() else { return nil }
+        let known = recent.first { $0.window.isSame(as: window) }?.number
+        recent.removeAll { $0.window.isSame(as: window) }
+        recent.insert((window, windows.number(of: window) ?? known), at: 0)
+        if recent.count > Self.maxRemembered { recent.removeLast() }
+        return recent[0]
+    }
+
+    /// Opens the switcher, or moves its highlight along. The window is switched
+    /// to when the shortcut's modifier keys are let go.
+    private func step(_ command: SnapCommand) {
+        let offset = command == .nextWindow ? 1 : -1
+        if switching != nil {
+            grouping = nil
+            switchIndex = (switchIndex + offset + switchList.count) % switchList.count
+            return
+        }
         refreshTrust()
         guard isTrusted else { return }
+        let start = noteActiveWindow()
         let open = windows.openWindows()
-        ring = ring.filter { known in open.contains { $0.handle.isSame(as: known) } }
-        for window in open where !ring.contains(where: { $0.isSame(as: window.handle) }) { ring.append(window.handle) }
-        guard !ring.isEmpty else { return }
+        recent.removeAll { known in known.number == nil && !open.contains { $0.handle.isSame(as: known.window) } }
+        let used = recent.compactMap { known in open.first { $0.handle.isSame(as: known.window) } }
+        let list = used + open.filter { window in !used.contains { $0.handle.isSame(as: window.handle) } }
+        guard !list.isEmpty else { return }
 
-        var current = windows.activeWindow()
-        if let lastSwitch, context.now().timeIntervalSince(lastSwitch.at) < Self.switchSettle { current = lastSwitch.window }
-        let index = current.flatMap { active in ring.firstIndex { $0.isSame(as: active) } }
-        // From something that is not in the list, start at either end.
-        let next = index.map { ($0 + offset + ring.count) % ring.count } ?? (offset > 0 ? 0 : ring.count - 1)
-
+        // The window in use comes first, so the next one is the last used before it.
+        let startsInList = start.map { list[0].handle.isSame(as: $0.window) } ?? false
+        switchList = list
+        switchIndex = offset < 0 ? list.count - 1 : startsInList ? 1 % list.count : 0
         // App names only: window titles can be private.
-        snapLog.debug("switch: \(open.map(\.appName).joined(separator: ", "), privacy: .public); from \(index ?? -1) to \(next)")
-        windows.bringForward(ring[next])
-        lastSwitch = (ring[next], context.now())
-        switchList = ring.compactMap { known in open.first { $0.handle.isSame(as: known) } }
-        switchIndex = next
+        snapLog.debug("switch: \(list.map(\.appName).joined(separator: ", "), privacy: .public)")
+        let held = context.hotkeyCombo(command.rawValue)?.modifiers.subtracting(.shift) ?? []
+        switching = Switching(start: start, held: held)
+        // A quick tap may be over already.
+        guard !held.isEmpty, modifiers.held.isSuperset(of: held) else { return finishSwitching() }
+
+        switching?.tasks = [
+            modifiers.start { [weak self] now in
+                if !now.isSuperset(of: held) { self?.finishSwitching() }
+            },
+            context.borrowKey(KeyCombo(kVK_Escape, held)) { [weak self] in self?.closeSwitcher() },
+            windows.hasStages ? context.borrowKey(KeyCombo(kVK_Return, held)) { [weak self] in self?.addToGroup() } : nil,
+        ].compactMap { $0 }
         showSwitcher()
+    }
+
+    private func finishSwitching() {
+        guard switching != nil, switchList.indices.contains(switchIndex) else { return closeSwitcher() }
+        let chosen = switchList[switchIndex].handle
+        closeSwitcher()
+        snapLog.debug("switch: chosen")
+        windows.bringForward(chosen)
     }
 
     private func showSwitcher() {
@@ -339,16 +414,80 @@ final class WindowSnapViewModel: ObservableObject {
             WindowSwitcherView(model: self)
         }
         _ = context.overlays?.presentOverlay(overlay, at: CGPoint(x: screen.frame.midX, y: screen.frame.midY))
-        hideSwitcher?.cancel()
-        hideSwitcher = context.scheduler.schedule(after: Self.switcherDuration) { [weak self] in self?.closeSwitcher() }
     }
 
     private func closeSwitcher() {
-        guard hideSwitcher != nil else { return }
-        hideSwitcher?.cancel()
-        hideSwitcher = nil
+        guard let closing = switching else { return }
+        switching = nil
+        closing.tasks.forEach { $0.cancel() }
         context.overlays?.dismissOverlay(id: switcherID)
         switchList = []
+        grouping = nil
+    }
+
+    // MARK: - Stage Manager groups
+
+    /// Adds the highlighted window to the group in the middle.
+    private func addToGroup() {
+        guard let start = switching?.start, pendingGroup == nil, grouping != .added,
+              switchList.indices.contains(switchIndex) else { return }
+        let window = switchList[switchIndex].handle
+        if windows.number(of: window) != nil {
+            grouping = .alreadyHere
+            return
+        }
+        if let number = numberAtSide(of: window), windows.addToStage(number) != nil {
+            snapLog.debug("group: added directly")
+            grouping = .added
+            return
+        }
+        // It cannot be picked out at the side: bring it to the middle, and add
+        // the group it replaced instead. The result is the same.
+        guard let number = start.number else {
+            grouping = .failed
+            return
+        }
+        snapLog.debug("group: the other way round")
+        grouping = .adding
+        windows.bringForward(window)
+        addBack([number], to: window, attemptsLeft: Self.groupAttempts, isFirst: true)
+    }
+
+    /// The number of a window at the side: remembered from when it was last in
+    /// use, or the only one its app has there that is not another window's.
+    private func numberAtSide(of window: WindowHandle) -> CGWindowID? {
+        let candidates = windows.numbersAtSide(sameAppAs: window)
+        if let known = recent.first(where: { $0.window.isSame(as: window) })?.number {
+            return candidates.contains(known) ? known : nil
+        }
+        let others = recent.compactMap(\.number)
+        let left = candidates.filter { !others.contains($0) }
+        return left.count == 1 ? left[0] : nil
+    }
+
+    /// Adds the windows in `numbers`, then the rest of the group they came from.
+    private func addBack(_ numbers: [CGWindowID], to window: WindowHandle, attemptsLeft: Int, isFirst: Bool) {
+        pendingGroup = nil
+        guard let number = numbers.first else { return finishGrouping(.added, window) }
+        if let others = windows.addToStage(number) {
+            let left = isFirst ? others : Array(numbers.dropFirst())
+            pendingGroup = context.scheduler.schedule(after: Self.groupSettle) { [weak self] in
+                self?.addBack(left, to: window, attemptsLeft: Self.groupAttempts, isFirst: false)
+            }
+        } else if attemptsLeft > 1 {
+            pendingGroup = context.scheduler.schedule(after: Self.groupRetry) { [weak self] in
+                self?.addBack(numbers, to: window, attemptsLeft: attemptsLeft - 1, isFirst: isFirst)
+            }
+        } else {
+            snapLog.debug("group: not at the side")
+            finishGrouping(isFirst ? .failed : .added, window)
+        }
+    }
+
+    private func finishGrouping(_ result: Grouping, _ window: WindowHandle) {
+        // The windows added took over; go back to the chosen one.
+        if result == .added { windows.bringForward(window) }
+        if grouping == .adding { grouping = result }
     }
 
     private func minimize(_ window: WindowHandle) {

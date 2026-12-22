@@ -41,6 +41,19 @@ protocol WindowControlling: AnyObject {
     /// The window in use, whether or not it can be moved.
     func activeWindow() -> WindowHandle?
     func bringForward(_ window: WindowHandle)
+    /// Calls `handler` whenever another app comes to the front.
+    func onAppActivated(_ handler: @escaping @MainActor () -> Void) -> ScheduledTask
+    /// Whether Stage Manager is on.
+    var hasStages: Bool { get }
+    /// The system's number for a window that is on screen at full size. Ask
+    /// before it goes to the side, where it can no longer be told apart.
+    func number(of window: WindowHandle) -> CGWindowID?
+    /// The windows waiting at the side that belong to the same app as `window`.
+    func numbersAtSide(sameAppAs window: WindowHandle) -> [CGWindowID]
+    /// Adds a window waiting at the side in Stage Manager to the group in the
+    /// middle. Returns the other windows of the group it left, which stay at
+    /// the side, or `nil` when it is not at the side or not in front there.
+    func addToStage(_ number: CGWindowID) -> [CGWindowID]?
 }
 
 /// Window control through the public Accessibility API.
@@ -171,7 +184,101 @@ final class AXWindowController: WindowControlling {
         AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 
+    private final class Observation: ScheduledTask {
+        private var observer: NSObjectProtocol?
+        init(_ observer: NSObjectProtocol) { self.observer = observer }
+
+        func cancel() {
+            if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+            observer = nil
+        }
+    }
+
+    func onAppActivated(_ handler: @escaping @MainActor () -> Void) -> ScheduledTask {
+        Observation(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { _ in MainActor.assumeIsolated { handler() } })
+    }
+
+    var hasStages: Bool {
+        CFPreferencesAppSynchronize("com.apple.WindowManager" as CFString)
+        return CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)
+    }
+
+    func number(of window: WindowHandle) -> CGWindowID? {
+        guard let element = (window as? AXWindow)?.element, let frame = frame(of: window) else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success,
+              let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        // Front to back, so of two in the same place the one in use comes first.
+        let match = all.first { info in
+            guard info[kCGWindowOwnerPID as String] as? pid_t == pid, info[kCGWindowLayer as String] as? Int == 0,
+                  let value = info[kCGWindowBounds as String], let bounds = CGRect(dictionaryRepresentation: value as! CFDictionary)
+            else { return false }
+            return SnapGeometry.isNear(bounds, frame)
+        }
+        return match?[kCGWindowNumber as String] as? CGWindowID
+    }
+
+    /// Stage Manager has no API for its groups. Its strip does describe itself
+    /// to Accessibility, which says where each window's thumbnail is, and
+    /// Shift-clicking a thumbnail is the documented way to add it. Of a group it
+    /// adds only the front window, the one last used. (The strip
+    /// also offers an "add to stage" action, but macOS 27 ignores it.)
+    func addToStage(_ number: CGWindowID) -> [CGWindowID]? {
+        let thumbnails = thumbnails()
+        guard let thumbnail = thumbnails.first(where: { members($0).first == number }), let origin = point(thumbnail, kAXPositionAttribute), let size = size(thumbnail, kAXSizeAttribute) else { return nil }
+        let others = members(thumbnail).filter { $0 != number }
+        let target = CGPoint(x: origin.x + min(40, size.width / 2), y: origin.y + size.height / 2)
+        // Off screen while the strip is hidden.
+        var display: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        guard CGGetDisplaysWithPoint(target, 1, &display, &count) == .success, count > 0 else { return nil }
+
+        let before = CGEvent(source: nil)?.location
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: target, mouseButton: .left)
+            // Set outright, so the shortcut's own keys, still held, do not count.
+            event?.flags = .maskShift
+            event?.setIntegerValueField(.mouseEventClickState, value: 1)
+            event?.post(tap: .cghidEventTap)
+        }
+        if let before {
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: before, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+        }
+        return others
+    }
+
+    func numbersAtSide(sameAppAs window: WindowHandle) -> [CGWindowID] {
+        var pid: pid_t = 0
+        guard let element = (window as? AXWindow)?.element, AXUIElementGetPid(element, &pid) == .success,
+              let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        let owned = Set(all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
+            .compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
+        return thumbnails().flatMap(members).filter(owned.contains)
+    }
+
+    /// The groups at the side, each with its windows, the one in front first.
+    private func thumbnails() -> [AXUIElement] {
+        guard let manager = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first
+        else { return [] }
+        let app = AXUIElementCreateApplication(manager.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, Self.timeout)
+        return children(app).flatMap(children)
+            .filter { string($0, kAXIdentifierAttribute) == "sm.strip" }
+            .flatMap(children)
+    }
+
+    private func members(_ thumbnail: AXUIElement) -> [CGWindowID] {
+        (copy(thumbnail, "AXWindowsIDs") as? [NSNumber])?.map(\.uint32Value) ?? []
+    }
+
     // MARK: - Accessibility helpers
+
+    private func children(_ element: AXUIElement) -> [AXUIElement] {
+        copy(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    }
 
     /// Only windows that can be moved, and are not full screen, are snapped.
     private func movable(_ window: AXUIElement) -> WindowHandle? {
@@ -223,6 +330,53 @@ final class AXWindowController: WindowControlling {
         var value = newValue
         guard let boxed = AXValueCreate(.cgSize, &value) else { return }
         AXUIElementSetAttributeValue(element, attribute as CFString, boxed)
+    }
+}
+
+/// Tells when the keys held during a shortcut are let go.
+@MainActor
+protocol ModifierWatching: AnyObject {
+    var held: KeyCombo.Modifiers { get }
+    func start(handler: @escaping @MainActor (KeyCombo.Modifiers) -> Void) -> ScheduledTask
+}
+
+/// Watches ⌘, ⌃, ⌥ and ⇧ only, and only between `start` and cancelling the token.
+@MainActor
+final class SystemModifierWatcher: ModifierWatching {
+    private final class Token: ScheduledTask {
+        private var monitors: [Any?]
+        init(_ monitors: [Any?]) { self.monitors = monitors }
+
+        func cancel() {
+            for case let monitor? in monitors { NSEvent.removeMonitor(monitor) }
+            monitors = []
+        }
+    }
+
+    var held: KeyCombo.Modifiers { Self.modifiers(NSEvent.modifierFlags) }
+
+    func start(handler: @escaping @MainActor (KeyCombo.Modifiers) -> Void) -> ScheduledTask {
+        // The global one does not see Perch's own windows.
+        Token([
+            NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
+                let modifiers = Self.modifiers(event.modifierFlags)
+                MainActor.assumeIsolated { handler(modifiers) }
+            },
+            NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                let modifiers = Self.modifiers(event.modifierFlags)
+                MainActor.assumeIsolated { handler(modifiers) }
+                return event
+            },
+        ])
+    }
+
+    private nonisolated static func modifiers(_ flags: NSEvent.ModifierFlags) -> KeyCombo.Modifiers {
+        var result: KeyCombo.Modifiers = []
+        if flags.contains(.command) { result.insert(.command) }
+        if flags.contains(.shift) { result.insert(.shift) }
+        if flags.contains(.option) { result.insert(.option) }
+        if flags.contains(.control) { result.insert(.control) }
+        return result
     }
 }
 

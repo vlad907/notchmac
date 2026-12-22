@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import AppKit
 import SwiftUI
 import Testing
@@ -126,6 +127,16 @@ final class FakeWindow: WindowHandle {
 }
 
 @MainActor
+final class FakeModifiers: ModifierWatching {
+    var held: KeyCombo.Modifiers = [.control]
+    var handler: (@MainActor (KeyCombo.Modifiers) -> Void)?
+    func start(handler: @escaping @MainActor (KeyCombo.Modifiers) -> Void) -> ScheduledTask {
+        self.handler = handler
+        return FakeHotkeys.Token { [weak self] in MainActor.assumeIsolated { self?.handler = nil } }
+    }
+}
+
+@MainActor
 final class FakeWindows: WindowControlling {
     var isTrusted = true
     var trustRequests = 0
@@ -164,22 +175,44 @@ final class FakeWindows: WindowControlling {
     }
 
     var open: [FakeWindow] = []
+    var icon: NSImage?
     var forward: [FakeWindow] = []
-    /// How quickly a window that is brought forward becomes the active one.
-    var activatesAtOnce = true
+    var activated: (@MainActor () -> Void)?
+    func onAppActivated(_ handler: @escaping @MainActor () -> Void) -> ScheduledTask {
+        activated = handler
+        return FakeHotkeys.Token { [weak self] in MainActor.assumeIsolated { self?.activated = nil } }
+    }
 
     func openWindows() -> [SwitchableWindow] {
         // Front to back, as apps list them.
         let front = open.filter { $0 === focused } + open.filter { $0 !== focused }
-        return front.map { SwitchableWindow(handle: $0, appName: "App", title: "", icon: nil) }
+        return front.map { SwitchableWindow(handle: $0, appName: "App", title: "", icon: icon) }
     }
 
     func activeWindow() -> WindowHandle? { focused }
 
+    var hasStages = true
+    /// Windows at the side, by number (their place in `open`).
+    var atSide: Set<CGWindowID> = []
+    var added: [CGWindowID] = []
+    private func id(_ window: WindowHandle) -> CGWindowID? { open.firstIndex { $0 === window }.map(CGWindowID.init) }
+    func number(of window: WindowHandle) -> CGWindowID? { id(window).flatMap { atSide.contains($0) ? nil : $0 } }
+    /// All windows here belong to one app.
+    func numbersAtSide(sameAppAs window: WindowHandle) -> [CGWindowID] { atSide.sorted() }
+    /// Windows sharing one group at the side.
+    var groupAtSide: [CGWindowID] = []
+    func addToStage(_ number: CGWindowID) -> [CGWindowID]? {
+        guard atSide.remove(number) != nil else { return nil }
+        added.append(number)
+        groupAtSide.removeAll { $0 == number }
+        return groupAtSide
+    }
+
     func bringForward(_ window: WindowHandle) {
         guard let window = window as? FakeWindow else { return }
         forward.append(window)
-        if activatesAtOnce { focused = window }
+        focused = window
+        activated?()
     }
 }
 
@@ -236,6 +269,7 @@ final class FakeOverlays: NotchOverlayPresenting {
     private let scheduler = ManualScheduler()
     private let windows = FakeWindows()
     private let mouse = FakeMouse()
+    private let modifiers = FakeModifiers()
     private let overlays = FakeOverlays()
     private let keys = FakeHotkeys()
     private let displays = Displays()
@@ -266,7 +300,7 @@ final class FakeOverlays: NotchOverlayPresenting {
             liveActivitySink: { _ in }
         )
         let displays = displays
-        return WindowSnapViewModel(context: context, windows: windows, mouse: mouse, screens: { [screen] + displays.extra })
+        return WindowSnapViewModel(context: context, windows: windows, mouse: mouse, modifiers: modifiers, screens: { [screen] + displays.extra })
     }
 
     /// Presses on a window's title bar at (400, 600) and drags it far enough to be recognised.
@@ -656,54 +690,145 @@ final class FakeOverlays: NotchOverlayPresenting {
         return windows.open
     }
 
-    @Test func steppingVisitsEveryWindowInTurnAndComesBack() {
+    private func letGo() { modifiers.handler?([]) }
+
+    @Test func aTapGoesBackToTheWindowUsedBefore() {
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        press(.nextWindow)
+        #expect(overlays.isShowing && windows.forward.isEmpty)
+        letGo()
+        #expect(windows.focused === all[1])
+        #expect(!overlays.isShowing && model.switchList.isEmpty)
+        press(.nextWindow)
+        letGo()
+        #expect(windows.focused === all[0])
+        // Let go before Perch heard of the press.
+        modifiers.held = []
+        press(.nextWindow)
+        #expect(windows.focused === all[1] && !overlays.isShowing)
+    }
+
+    @Test func holdingMovesTheHighlightAndOnlySwitchesOnce() {
         let model = makeModel()
         model.activate()
         let all = openThree()
         for _ in 0..<4 { press(.nextWindow) }
-        #expect(windows.forward.map { w in all.firstIndex { $0 === w } } == [1, 2, 0, 1])
+        #expect(model.switchIndex == 1)
         press(.previousWindow)
-        #expect(windows.focused === all[0])
-        #expect(model.switchIndex == 0 && model.switchList.count == 3)
+        press(.previousWindow)
+        #expect(model.switchIndex == 2)
+        // ⇧ coming and going does not count as letting go.
+        modifiers.handler?([.control, .shift])
+        #expect(windows.forward.isEmpty)
+        letGo()
+        #expect(windows.forward.count == 1 && windows.focused === all[2])
     }
 
-    @Test func quickPressesDoNotWaitForAppsToComeForward() {
-        windows.activatesAtOnce = false
+    @Test func windowsUsedByClickingCountToo() {
         let model = makeModel()
         model.activate()
         let all = openThree()
+        windows.activated?()
+        windows.focused = all[2]
+        windows.activated?()
         press(.nextWindow)
-        press(.nextWindow)
-        #expect(windows.forward.map { w in all.firstIndex { $0 === w } } == [1, 2])
-    }
-
-    @Test func closedAndNewWindowsAreNoticed() {
-        let model = makeModel()
-        model.activate()
-        let all = openThree()
-        press(.nextWindow)
-        windows.open.remove(at: 2)
-        let new = FakeWindow(frame: .zero)
-        windows.open.append(new)
-        press(.nextWindow)
-        #expect(windows.focused === new)
-        press(.nextWindow)
+        letGo()
         #expect(windows.focused === all[0])
     }
 
-    @Test func theIconRowGoesAwayByItselfAndLeavesNothingBehind() {
+    @Test func aWindowThatAppearsAfterItsAppIsStillCounted() {
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        windows.focused = nil
+        windows.activated?()
+        windows.focused = all[2]
+        scheduler.advance(by: 1)
+        windows.focused = all[0]
+        press(.nextWindow)
+        letGo()
+        #expect(windows.focused === all[2])
+    }
+
+    @Test func escCancelsAndTheBorrowedKeysAreGivenBack() {
+        let model = makeModel()
+        model.activate()
+        _ = openThree()
+        let before = keys.handlers.count
+        press(.nextWindow)
+        #expect(keys.handlers.count == before + 2)
+        keys.press(KeyCombo(kVK_Escape, [.control]))
+        #expect(windows.forward.isEmpty && !overlays.isShowing)
+        #expect(keys.handlers.count == before && modifiers.handler == nil)
+
+        press(.nextWindow)
+        model.deactivate()
+        #expect(keys.handlers.isEmpty && modifiers.handler == nil && windows.activated == nil)
+    }
+
+    private func pressAdd() { keys.press(KeyCombo(kVK_Return, [.control])) }
+
+    @Test func returnAddsTheHighlightedWindowToTheGroup() {
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        windows.atSide = [1]
+        press(.nextWindow)
+        pressAdd()
+        #expect(windows.added == [1] && windows.forward.isEmpty)
+        #expect(model.grouping == .added && overlays.isShowing)
+        letGo()
+        #expect(windows.focused === all[1])
+    }
+
+    @Test func aWindowAlreadyInTheGroupIsLeftAlone() {
         let model = makeModel()
         model.activate()
         _ = openThree()
         press(.nextWindow)
-        #expect(overlays.isShowing)
-        scheduler.advance(by: 2)
-        #expect(!overlays.isShowing && model.switchList.isEmpty)
+        pressAdd()
+        #expect(model.grouping == .alreadyHere && windows.added.isEmpty)
+    }
+
+    @Test func aWindowThatCannotBePickedOutIsGroupedTheOtherWayRound() {
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        // Two of the same app, neither used before.
+        windows.atSide = [1, 2]
+        press(.nextWindow)
+        pressAdd()
+        #expect(windows.focused === all[1] && model.grouping == .adding)
+        windows.atSide = [0, 2]
+        windows.groupAtSide = [0, 2]
+        scheduler.advance(by: 4)
+        #expect(windows.added == [0, 2])
+        #expect(model.grouping == .added && windows.focused === all[1])
         #expect(scheduler.pendingCount == 0)
 
-        windows.open = []
+        letGo()
+        scheduler.advance(by: 1)
+        #expect(scheduler.pendingCount == 0)
+    }
+
+    @Test func groupingGivesUpAndNeedsStageManager() {
+        let model = makeModel()
+        model.activate()
+        _ = openThree()
+        windows.atSide = [1, 2]
         press(.nextWindow)
-        #expect(!overlays.isShowing)
+        pressAdd()
+        windows.atSide = []
+        scheduler.advance(by: 4)
+        #expect(model.grouping == .failed && scheduler.pendingCount == 0)
+        letGo()
+
+        windows.hasStages = false
+        let before = keys.handlers.count
+        press(.nextWindow)
+        #expect(keys.handlers.count == before + 1)
     }
 
     @Test func theIconRowStaysAroundTheCurrentWindow() {

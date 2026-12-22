@@ -166,7 +166,7 @@ final class FakeHotkeys: HotkeyRegistering {
         center.setCombo(KeyCombo(kVK_F5, []), for: "windows.left")
         center.setCombo(nil, for: "windows.right")
         let sections = sheet(center).columns.flatMap { $0 }
-        #expect(sections.map(\.title) == ["Windows"])
+        #expect(sections.map(\.title) == ["Windows", "While switching windows"])
         #expect(sections[0].rows.count == SnapCommand.allCases.count - 1)
         #expect(sections[0].rows[0] == CheatSheet.Row(keys: "F5", title: "Move left"))
     }
@@ -177,7 +177,7 @@ final class FakeHotkeys: HotkeyRegistering {
         center.add(ClipboardViewModel.openAction, moduleID: "clipboard") {}
         center.add(CheatSheetController.action, moduleID: CheatSheet.shellID) {}
         let sheet = sheet(center)
-        #expect(sheet.columns.map { $0.map(\.title) } == [["Windows"], ["Clipboard", "In clipboard history", "Perch"]])
+        #expect(sheet.columns.map { $0.map(\.title) } == [["Windows"], ["While switching windows", "Clipboard", "In clipboard history", "Perch"]])
         #expect(sheet.size.width == 628)
         #expect(sheet.size.height < 400)
     }

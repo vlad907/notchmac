@@ -238,4 +238,25 @@ struct SnapshotTests {
         try await save("cheatsheet", CGSize(width: sheet.size.width + 44, height: sheet.size.height + 30),
             CheatSheetView(sheet: sheet) {}.frame(width: sheet.size.width, height: sheet.size.height).padding(.horizontal, 22).padding(.vertical, 15).background(Color.black))
     }
+
+    @Test func windowSwitcher() async throws {
+        let suiteName = "perch.snapshots.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let windows = FakeWindows()
+        windows.open = (0..<6).map { _ in FakeWindow(frame: .zero) }
+        windows.icon = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        windows.focused = windows.open[0]
+        let keys = FakeHotkeys()
+        let context = ModuleContext(
+            moduleID: "windows", defaults: defaults, storageDirectory: FileManager.default.temporaryDirectory,
+            scheduler: ManualScheduler(), hotkeys: HotkeyCenter(registrar: keys, defaults: defaults), liveActivitySink: { _ in }
+        )
+        let model = WindowSnapViewModel(context: context, windows: windows, mouse: FakeMouse(), modifiers: FakeModifiers())
+        model.activate()
+        keys.press(SnapCommand.nextWindow.hotkey.defaultCombo!)
+        let size = WindowSwitcherView.size(count: 6)
+        try await save("switcher", CGSize(width: size.width + 44, height: size.height + 30),
+            WindowSwitcherView(model: model).frame(width: size.width, height: size.height).padding(.horizontal, 22).padding(.vertical, 15).background(Color.black))
+    }
 }

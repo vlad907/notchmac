@@ -184,6 +184,12 @@ public final class HotkeyCenter: ObservableObject {
         reconcile()
     }
 
+    /// Takes a key for a short while, such as Esc while something is showing.
+    /// Not listed or saved; cancel the token to give it back.
+    func borrow(_ combo: KeyCombo, handler: @escaping @MainActor () -> Void) -> ScheduledTask? {
+        registrar.register(combo, handler: handler)
+    }
+
     // MARK: - Changing shortcuts
 
     /// The title of the action already using `combo`, other than `id`.
