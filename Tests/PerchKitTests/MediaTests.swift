@@ -529,19 +529,78 @@ final class FakeMediaNotifications: MediaNotificationSource {
 @Suite struct EqualizerBarsTests {
     @Test func barsMoveOnlyWhilePlayingAndOnScreen() {
         let bars = EqualizerLayerView()
-        bars.update(color: .orange, isAnimating: true)
+        let all = EqualizerLayerView.barCount
+        bars.update(colors: [.orange], isPlaying: true, moves: true)
         #expect(bars.animatedBarCount == 0)
 
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 50, height: 50), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView?.addSubview(bars)
-        #expect(bars.animatedBarCount == 4)
+        #expect(bars.animatedBarCount == all)
 
-        bars.update(color: .orange, isAnimating: false)
+        bars.update(colors: [.orange], isPlaying: false, moves: true)
         #expect(bars.animatedBarCount == 0)
-        bars.update(color: .orange, isAnimating: true)
-        #expect(bars.animatedBarCount == 4)
+        bars.update(colors: [.orange], isPlaying: true, moves: true)
+        #expect(bars.animatedBarCount == all)
+        // Reduce Motion.
+        bars.update(colors: [.orange], isPlaying: true, moves: false)
+        #expect(bars.animatedBarCount == 0)
         bars.removeFromSuperview()
         #expect(bars.animatedBarCount == 0)
+    }
+
+    @Test func loopsHaveNoSeamAndStayInBounds() {
+        for pattern in EqualizerLayerView.patterns {
+            #expect(pattern.heights.first == pattern.heights.last)
+            #expect(pattern.heights.allSatisfy { $0 >= 1.5 && $0 <= EqualizerLayerView.size.height })
+        }
+    }
+
+    @Test func barsBlendFromOneColourToTheNext() {
+        let bars = EqualizerLayerView()
+        bars.update(colors: [NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)], isPlaying: true, moves: true)
+        #expect(Set(bars.barColors).count == EqualizerLayerView.barCount)
+    }
+}
+
+@Suite struct MediaPaletteTests {
+    /// Vertical stripes, with widths out of 10.
+    private func cover(_ stripes: [(NSColor, Int)]) -> NSImage {
+        let context = CGContext(
+            data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        var x = 0
+        for (color, width) in stripes {
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: x, y: 0, width: width * 10, height: 100))
+            x += width * 10
+        }
+        return NSImage(cgImage: context.makeImage()!, size: CGSize(width: 100, height: 100))
+    }
+
+    private func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+    }
+
+    @Test func picksTheTwoColoursThatStandOut() throws {
+        let colors = MediaColor.palette(of: cover([(rgb(0.02, 0.02, 0.02), 4), (rgb(0.9, 0.1, 0.1), 4), (rgb(0.1, 0.8, 0.2), 2)]))
+        try #require(colors.count == 2)
+        #expect(colors[0].redComponent > colors[0].greenComponent)
+        #expect(colors[1].greenComponent > colors[1].redComponent)
+    }
+
+    @Test func darkCoversStillReadOnBlack() {
+        for color in [rgb(0.05, 0.05, 0.3), rgb(0.25, 0.05, 0.05), rgb(0.2, 0.05, 0.3)] {
+            let colors = MediaColor.palette(of: cover([(color, 10)]))
+            #expect(colors.count == 2)
+            #expect(colors.allSatisfy { MediaColor.luminance($0) >= 0.39 })
+        }
+    }
+
+    @Test func blackAndWhiteCoversGiveGreys() {
+        let colors = MediaColor.palette(of: cover([(rgb(0, 0, 0), 5), (rgb(1, 1, 1), 5)]))
+        #expect(colors.count == 2)
+        #expect(colors.allSatisfy { $0.redComponent == $0.blueComponent })
     }
 }

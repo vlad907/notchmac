@@ -212,4 +212,17 @@ struct SnapshotTests {
         )
         try await save("shortcuts", CGSize(width: 540, height: 520), ShortcutsPane(hotkeys: hotkeys, modules: modules))
     }
+
+    @Test func waveform() async throws {
+        let covers: [[NSColor]] = [
+            [],
+            [NSColor(srgbRed: 0.85, green: 0.62, blue: 0.4, alpha: 1), NSColor(srgbRed: 0.8, green: 0.9, blue: 0.3, alpha: 1)],
+            [NSColor(srgbRed: 1, green: 0.35, blue: 0.4, alpha: 1), NSColor(srgbRed: 0.5, green: 0.6, blue: 1, alpha: 1)],
+        ]
+        try await save("waveform", CGSize(width: 150, height: 24), HStack(spacing: 14) {
+            ForEach(covers.indices, id: \.self) { EqualizerBars(isPlaying: true, colors: covers[$0]) }
+            EqualizerBars(isPlaying: false, colors: covers[2])
+        }
+        .frame(width: 150, height: 24).background(Color.black))
+    }
 }

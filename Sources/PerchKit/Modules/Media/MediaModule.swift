@@ -57,61 +57,87 @@ struct MediaArtwork: View {
     }
 }
 
-/// Small bars that move while music plays and rest when it is paused.
+/// A small waveform that moves while music plays and settles to dots when it is
+/// paused, in the colours of the song's artwork.
 ///
-/// They are on screen for as long as music plays, so the movement is handed to
-/// Core Animation: the system runs it and Perch does no work per frame.
+/// It follows fixed patterns rather than the sound itself, which would need
+/// permission to record the Mac's audio. It is on screen for as long as music
+/// plays, so the movement is handed to Core Animation: the system runs it and
+/// Perch does no work per frame.
 struct EqualizerBars: View {
     let isPlaying: Bool
+    /// Blended from left to right. The accent colour is used when empty.
+    var colors: [NSColor] = []
     @Environment(\.perchAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        EqualizerLayers(color: NSColor(accent), isAnimating: isPlaying && !reduceMotion)
-            .frame(width: EqualizerLayerView.size.width, height: EqualizerLayerView.size.height)
-            .opacity(isPlaying ? 1 : 0.45)
-            .accessibilityElement()
-            .accessibilityLabel(isPlaying ? "Playing" : "Paused")
+        EqualizerLayers(
+            colors: colors.isEmpty ? [NSColor(accent)] : colors,
+            isPlaying: isPlaying,
+            moves: !reduceMotion
+        )
+        .frame(width: EqualizerLayerView.size.width, height: EqualizerLayerView.size.height)
+        .opacity(isPlaying ? 1 : 0.6)
+        .accessibilityElement()
+        .accessibilityLabel(isPlaying ? "Playing" : "Paused")
     }
 }
 
 private struct EqualizerLayers: NSViewRepresentable {
-    let color: NSColor
-    let isAnimating: Bool
+    let colors: [NSColor]
+    let isPlaying: Bool
+    let moves: Bool
 
     func makeNSView(context: Context) -> EqualizerLayerView { EqualizerLayerView() }
 
     func updateNSView(_ view: EqualizerLayerView, context: Context) {
-        view.update(color: color, isAnimating: isAnimating)
+        view.update(colors: colors, isPlaying: isPlaying, moves: moves)
     }
 }
 
 final class EqualizerLayerView: NSView {
-    static let size = CGSize(width: 16, height: 13)
-    private static let barWidth: CGFloat = 2.5
-    private static let animationKey = "bounce"
-    /// Heights each bar passes through, as a share of the full height, and the
-    /// seconds it takes. Different lengths keep the bars from moving in step.
-    private static let patterns: [(heights: [CGFloat], duration: CFTimeInterval)] = [
-        ([0.35, 0.9, 0.5, 1.0, 0.35], 1.10),
-        ([0.80, 0.4, 1.0, 0.55, 0.80], 0.90),
-        ([0.50, 1.0, 0.35, 0.75, 0.50], 1.25),
-        ([1.00, 0.5, 0.8, 0.35, 1.00], 1.00),
-    ]
+    static let barCount = 7
+    private static let barWidth: CGFloat = 1.5
+    private static let gap: CGFloat = 1
+    static let size = CGSize(width: CGFloat(barCount) * (barWidth + gap) - gap, height: 14)
+    private static let animationKey = "wave"
 
-    private let bars: [CALayer] = patterns.map { _ in CALayer() }
-    private(set) var isAnimating = false
+    /// One loop of heights for each bar, in points.
+    ///
+    /// Each is a slow and a fast wave added together, with whole cycles so that
+    /// the loop has no seam. The bars start at different points and take
+    /// different times, so the pattern as a whole does not visibly repeat.
+    static let patterns: [(heights: [CGFloat], duration: CFTimeInterval)] = (0..<barCount).map { bar in
+        let middle = Double(barCount - 1) / 2
+        // Taller towards the middle.
+        let reach = 1 - 0.45 * pow(abs(Double(bar) - middle) / middle, 1.6)
+        let steps = 32
+        let heights = (0...steps).map { step -> CGFloat in
+            let turn = 2 * Double.pi * Double(step % steps) / Double(steps)
+            let level = 0.56 + 0.26 * sin(3 * turn + Double(bar) * 2.4) + 0.18 * sin(7 * turn + Double(bar) * 4.1)
+            return max(barWidth, size.height * CGFloat(reach * level))
+        }
+        return (heights, 2.6 + 0.23 * Double((bar * 3) % barCount))
+    }
+
+    private let bars: [CALayer] = (0..<barCount).map { _ in CALayer() }
+    private var colors: [NSColor] = []
+    private var isPlaying = false
+    private var moves = false
 
     /// How many bars are moving at the moment.
     var animatedBarCount: Int { bars.filter { $0.animation(forKey: Self.animationKey) != nil }.count }
+    var barColors: [CGColor] { bars.compactMap(\.backgroundColor) }
 
     init() {
         super.init(frame: CGRect(origin: .zero, size: Self.size))
         wantsLayer = true
         for (index, bar) in bars.enumerated() {
-            bar.anchorPoint = CGPoint(x: 0.5, y: 0)
-            bar.position = CGPoint(x: Self.barWidth / 2 + CGFloat(index) * (Self.barWidth + 2), y: 0)
-            bar.bounds = CGRect(x: 0, y: 0, width: Self.barWidth, height: Self.size.height * 0.3)
+            bar.position = CGPoint(
+                x: Self.barWidth / 2 + CGFloat(index) * (Self.barWidth + Self.gap), y: Self.size.height / 2
+            )
+            bar.bounds = CGRect(x: 0, y: 0, width: Self.barWidth, height: Self.barWidth)
             bar.cornerRadius = Self.barWidth / 2
             layer?.addSublayer(bar)
         }
@@ -127,34 +153,58 @@ final class EqualizerLayerView: NSView {
     /// Core Animation drops animations from layers that leave the screen.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        applyAnimation()
+        applyShape()
     }
 
-    func update(color: NSColor, isAnimating: Bool) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bars.forEach { $0.backgroundColor = color.cgColor }
-        CATransaction.commit()
-        guard isAnimating != self.isAnimating else { return }
-        self.isAnimating = isAnimating
-        applyAnimation()
+    func update(colors: [NSColor], isPlaying: Bool, moves: Bool) {
+        if colors != self.colors {
+            let isFirst = self.colors.isEmpty
+            self.colors = colors
+            CATransaction.begin()
+            CATransaction.setDisableActions(isFirst)
+            CATransaction.setAnimationDuration(0.35)
+            for (index, bar) in bars.enumerated() {
+                let position = CGFloat(index) / CGFloat(Self.barCount - 1)
+                bar.backgroundColor = MediaColor.blend(colors, at: position).cgColor
+            }
+            CATransaction.commit()
+        }
+        guard isPlaying != self.isPlaying || moves != self.moves else { return }
+        self.isPlaying = isPlaying
+        self.moves = moves
+        applyShape()
     }
 
-    private func applyAnimation() {
+    private func applyShape() {
         for (bar, pattern) in zip(bars, Self.patterns) {
-            guard isAnimating, window != nil else {
+            let shown = bar.presentation()?.bounds.height
+            let height = isPlaying ? pattern.heights[0] : Self.barWidth
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bar.bounds.size.height = height
+            CATransaction.commit()
+
+            guard isPlaying, moves, window != nil else {
+                let wasMoving = bar.animation(forKey: Self.animationKey) != nil
                 bar.removeAnimation(forKey: Self.animationKey)
+                if wasMoving, moves, window != nil, let shown {
+                    // Settle from wherever the bar was, rather than jumping.
+                    let settle = CABasicAnimation(keyPath: "bounds.size.height")
+                    settle.fromValue = shown
+                    settle.duration = 0.3
+                    settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    bar.add(settle, forKey: "settle")
+                }
                 continue
             }
             guard bar.animation(forKey: Self.animationKey) == nil else { continue }
             let animation = CAKeyframeAnimation(keyPath: "bounds.size.height")
-            animation.values = pattern.heights.map { $0 * Self.size.height }
+            animation.values = pattern.heights
             animation.duration = pattern.duration
-            animation.calculationMode = .cubic
             animation.repeatCount = .infinity
             animation.isRemovedOnCompletion = false
             // The bars are tiny; a full-rate display would be wasted on them.
-            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 15)
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
             bar.add(animation, forKey: Self.animationKey)
         }
     }
@@ -225,8 +275,8 @@ struct MediaView: View {
     private func nowPlaying(_ track: MediaTrack) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                EqualizerBars(isPlaying: track.isPlaying)
-                    .scaleEffect(0.75, anchor: .leading)
+                EqualizerBars(isPlaying: track.isPlaying, colors: model.palette)
+                    .scaleEffect(0.8, anchor: .leading)
                     .frame(width: 14, alignment: .leading)
                 Text(track.player.displayName.uppercased())
                     .font(.system(size: 9, weight: .bold, design: .rounded))

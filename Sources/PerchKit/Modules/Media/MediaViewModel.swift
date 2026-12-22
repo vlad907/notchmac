@@ -23,6 +23,8 @@ final class MediaViewModel: ObservableObject {
     @Published private(set) var repeating: Bool?
     /// A colour taken from the artwork, for the panel's background.
     @Published private(set) var tint: NSColor?
+    /// The artwork's main colours, for the waveform. Empty without artwork.
+    @Published private(set) var palette: [NSColor] = []
     /// Spotify only offers artwork as a web address, so showing it needs the network.
     @Published var loadsRemoteArtwork: Bool {
         didSet {
@@ -305,6 +307,7 @@ final class MediaViewModel: ObservableObject {
         artworkData = data
         artworkImage = data.flatMap(NSImage.init(data:))
         tint = artworkImage.flatMap(MediaColor.dominant)
+        palette = artworkImage.map(MediaColor.palette) ?? []
     }
 
     // MARK: - Artwork
@@ -352,11 +355,12 @@ final class MediaViewModel: ObservableObject {
         }
         let image = artworkImage
         let playing = track.isPlaying
+        let colors = palette
         context.setLiveActivity(
             LiveActivity(id: context.moduleID) {
                 MediaArtwork(image: image, size: 20, cornerRadius: 5)
             } trailing: {
-                EqualizerBars(isPlaying: playing)
+                EqualizerBars(isPlaying: playing, colors: colors)
             }
         )
     }
