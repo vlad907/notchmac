@@ -8,6 +8,14 @@ protocol WindowHandle: AnyObject {
     func isSame(as other: WindowHandle) -> Bool
 }
 
+/// A window that can be switched to.
+struct SwitchableWindow {
+    var handle: WindowHandle
+    var appName: String
+    var title: String
+    var icon: NSImage?
+}
+
 /// Finds and moves other apps' windows. A protocol so the drag logic can be
 /// tested without the Accessibility permission.
 @MainActor
@@ -27,6 +35,12 @@ protocol WindowControlling: AnyObject {
     func setFrame(_ frame: CGRect, of window: WindowHandle)
     /// Sends a window to the Dock, or brings it back and to the front.
     func setMinimized(_ minimized: Bool, _ window: WindowHandle)
+    /// Every app's ordinary windows on this desktop, including those waiting at
+    /// the side in Stage Manager, but not minimised ones.
+    func openWindows() -> [SwitchableWindow]
+    /// The window in use, whether or not it can be moved.
+    func activeWindow() -> WindowHandle?
+    func bringForward(_ window: WindowHandle)
 }
 
 /// Window control through the public Accessibility API.
@@ -117,12 +131,44 @@ final class AXWindowController: WindowControlling {
     func setMinimized(_ minimized: Bool, _ window: WindowHandle) {
         guard let element = (window as? AXWindow)?.element else { return }
         AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, minimized as CFBoolean)
-        guard !minimized else { return }
-        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        if !minimized { bringForward(window) }
+    }
+
+    func openWindows() -> [SwitchableWindow] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isHidden && $0.processIdentifier != ownPID }
+            .flatMap { app -> [SwitchableWindow] in
+                let appElement = AXUIElementCreateApplication(app.processIdentifier)
+                // Many apps are asked in a row, so each gets less time.
+                AXUIElementSetMessagingTimeout(appElement, 0.1)
+                guard let all = copy(appElement, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+                return all.compactMap { window in
+                    guard string(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+                          copy(window, kAXMinimizedAttribute) as? Bool != true else { return nil }
+                    return SwitchableWindow(
+                        handle: AXWindow(window), appName: app.localizedName ?? "",
+                        title: string(window, kAXTitleAttribute) ?? "", icon: app.icon
+                    )
+                }
+            }
+    }
+
+    func activeWindow() -> WindowHandle? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, Self.timeout)
+        return element(appElement, kAXFocusedWindowAttribute).map(AXWindow.init)
+    }
+
+    func bringForward(_ window: WindowHandle) {
+        guard let element = (window as? AXWindow)?.element else { return }
         var pid: pid_t = 0
-        if AXUIElementGetPid(element, &pid) == .success {
-            NSRunningApplication(processIdentifier: pid)?.activate()
-        }
+        guard AXUIElementGetPid(element, &pid) == .success else { return }
+        AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        // An app in the background may not be allowed to activate another one;
+        // asking through Accessibility always is.
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 
     // MARK: - Accessibility helpers

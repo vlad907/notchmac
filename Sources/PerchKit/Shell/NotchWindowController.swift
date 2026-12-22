@@ -82,8 +82,14 @@ final class NotchWindowController {
         panel.close()
     }
 
-    /// Shows a module overlay in this notch and returns where its content sits on screen.
-    func presentOverlay(_ overlay: NotchOverlay) -> CGRect {
+    /// Shows a module overlay in this notch and returns where its content sits
+    /// on screen. One that only shows something does not push aside one the user
+    /// is working in; it is refused instead.
+    func presentOverlay(_ overlay: NotchOverlay) -> CGRect? {
+        if let current = viewModel.overlay, current.id != overlay.id, let keyboard = current.keyboard {
+            guard overlay.keyboard != nil else { return nil }
+            keyboard.onFocusLost()
+        }
         let notchHeight = layout.notchRect.height
         let size = NotchGeometry.overlayPanelSize(
             content: overlay.contentSize,

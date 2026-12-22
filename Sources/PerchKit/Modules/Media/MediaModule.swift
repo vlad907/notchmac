@@ -226,7 +226,7 @@ struct MediaView: View {
                 if let track = model.track {
                     nowPlaying(track)
                     Spacer(minLength: 4)
-                    if model.access != .denied {
+                    if model.controlAccess != .denied {
                         MediaProgressBar(model: model, tint: tint)
                             .padding(.bottom, 6)
                     }
@@ -331,7 +331,7 @@ struct MediaView: View {
 
     @ViewBuilder
     private var footer: some View {
-        switch model.access {
+        switch model.controlAccess {
         case .denied:
             VStack(alignment: .leading, spacing: 6) {
                 Text("Perch is not allowed to control the player.")

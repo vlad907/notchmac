@@ -150,3 +150,59 @@ struct WindowSnapView: View {
         .padding(.horizontal, 12)
     }
 }
+
+/// The row of icons shown for a moment while stepping through windows.
+struct WindowSwitcherView: View {
+    @ObservedObject var model: WindowSnapViewModel
+    @Environment(\.perchAccent) private var accent
+
+    private static let cell: CGFloat = 46
+    static let maxShown = 11
+
+    static func size(count: Int) -> CGSize {
+        CGSize(width: max(300, CGFloat(min(count, maxShown)) * cell), height: cell + 24)
+    }
+
+    /// With many windows, only those around the current one.
+    static func shown(count: Int, index: Int) -> Range<Int> {
+        let start = min(max(0, index - maxShown / 2), max(0, count - maxShown))
+        return start..<min(count, start + maxShown)
+    }
+
+    var body: some View {
+        let list = model.switchList
+        VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                ForEach(Self.shown(count: list.count, index: model.switchIndex), id: \.self) { index in
+                    icon(list[index].icon)
+                        .frame(width: 32, height: 32)
+                        .padding(5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(index == model.switchIndex ? accent.opacity(0.35) : .clear)
+                        )
+                        .opacity(index == model.switchIndex ? 1 : 0.55)
+                        .frame(width: Self.cell, height: Self.cell)
+                }
+            }
+            if list.indices.contains(model.switchIndex) {
+                let window = list[model.switchIndex]
+                Text(window.title.isEmpty ? window.appName : "\(window.appName) — \(window.title)")
+                    .font(DesignTokens.bodyFont)
+                    .foregroundStyle(DesignTokens.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func icon(_ image: NSImage?) -> some View {
+        if let image {
+            Image(nsImage: image).resizable()
+        } else {
+            Image(systemName: "macwindow").foregroundStyle(DesignTokens.textSecondary)
+        }
+    }
+}

@@ -10,7 +10,7 @@ struct ShortcutsPane: View {
     @StateObject private var recorder = ShortcutRecorder()
 
     private var moduleIDs: [String] {
-        modules.enabledOrder.filter { id in hotkeys.entries.contains { $0.moduleID == id } }
+        (modules.enabledOrder + [CheatSheet.shellID]).filter { id in hotkeys.entries.contains { $0.moduleID == id } }
     }
 
     var body: some View {
@@ -20,7 +20,7 @@ struct ShortcutsPane: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(moduleIDs, id: \.self) { id in
-                Section(modules.descriptor(for: id)?.title ?? id) {
+                Section(id == CheatSheet.shellID ? PerchInfo.name : modules.descriptor(for: id)?.title ?? id) {
                     ForEach(hotkeys.entries.filter { $0.moduleID == id }) { entry in
                         row(entry)
                     }

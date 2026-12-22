@@ -33,12 +33,151 @@ enum SpotifyWeb {
     }
 }
 
+/// Lets Perch show and control music that the web player itself is playing.
+///
+/// Websites describe what they are playing to the system through the standard
+/// Media Session interface. The script listens in on that, and on the audio
+/// element, and passes on the song, artwork and position when they change. It
+/// says nothing while the page is only controlling another device, such as the
+/// Spotify app, because that reports for itself.
+enum SpotifyBridge {
+    static let messageName = "perch"
+    static let host = "open.spotify.com"
+
+    static let script = #"""
+    (() => {
+      if (location.hostname !== "open.spotify.com" || window.__perch) return;
+      const elements = new Set(), handlers = {};
+      let place = null, timer = null, last = null;
+      const session = navigator.mediaSession;
+      const byID = id => document.querySelector(`[data-testid="${id}"]`);
+
+      // The element with the music, not a silent looping cover video.
+      const main = () => {
+        const all = [...elements];
+        return all.find(e => e.mediaKeys && !e.paused) || all.find(e => !(e.muted && e.loop) && !e.paused)
+          || all.find(e => e.mediaKeys) || all.find(e => !(e.muted && e.loop)) || null;
+      };
+      const timing = element => {
+        if (place && place.duration > 0) {
+          const passed = element.paused ? 0 : (performance.now() - place.at) / 1000 * place.rate;
+          return { position: place.position + passed, duration: place.duration };
+        }
+        const range = document.querySelector('[data-testid="playback-progressbar"] input[type="range"]');
+        if (range && Number(range.max) > 0) {
+          const unit = Number(range.max) > 36000 ? 1000 : 1;
+          return { position: Number(range.value) / unit, duration: Number(range.max) / unit };
+        }
+        return { position: element.currentTime, duration: isFinite(element.duration) ? element.duration : 0 };
+      };
+      const checked = id => {
+        const value = byID(id)?.getAttribute("aria-checked");
+        return value == null ? null : value !== "false";
+      };
+      const report = () => {
+        timer = null;
+        const element = main(), song = session?.metadata;
+        let state = null;
+        if (element && song && song.title) {
+          const art = [...(song.artwork || [])].map(a => a.src);
+          state = { title: song.title, artist: song.artist, album: song.album, artwork: art[art.length - 1] || "",
+                    playing: !element.paused, shuffle: checked("control-button-shuffle"),
+                    repeat: checked("control-button-repeat"), ...timing(element) };
+        }
+        // Position moves by itself; only a jump is news.
+        const key = JSON.stringify({ ...state, position: 0 });
+        const now = performance.now();
+        const expected = last && last.position + (last.playing ? (now - last.at) / 1000 : 0);
+        if (last && last.key === key && (!state || Math.abs(state.position - expected) < 1.5)) return;
+        last = { key, at: now, position: state ? state.position : 0, playing: !!state && state.playing };
+        window.webkit.messageHandlers.perch.postMessage(state);
+      };
+      const soon = (delay = 200) => { if (!timer) timer = setTimeout(report, delay); };
+
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        if (!elements.has(this)) {
+          elements.add(this);
+          for (const name of ["play", "playing", "pause", "ended", "seeked", "durationchange", "emptied"])
+            this.addEventListener(name, () => soon());
+        }
+        return play.apply(this, arguments);
+      };
+      if (session) {
+        const proto = MediaSession.prototype;
+        const metadata = Object.getOwnPropertyDescriptor(proto, "metadata");
+        if (metadata && metadata.set) Object.defineProperty(proto, "metadata", {
+          ...metadata, set(value) { metadata.set.call(this, value); place = null; soon(); }
+        });
+        const setHandler = proto.setActionHandler;
+        proto.setActionHandler = function (action, handler) { handlers[action] = handler; return setHandler.apply(this, arguments); };
+        const setPlace = proto.setPositionState;
+        if (setPlace) proto.setPositionState = function (state) {
+          place = state && state.duration ? { duration: state.duration, position: state.position || 0,
+                                              rate: state.playbackRate || 1, at: performance.now() } : null;
+          soon();
+          return setPlace.apply(this, arguments);
+        };
+      }
+      // Shuffle and repeat change with a click and announce nothing.
+      document.addEventListener("click", () => setTimeout(() => soon(), 500), true);
+
+      const press = (action, id) => {
+        if (handlers[action]) handlers[action]({ action }); else byID(id)?.click();
+      };
+      window.__perch = {
+        send(command) {
+          const element = main();
+          switch (command) {
+            case "playPause": press(element && !element.paused ? "pause" : "play", "control-button-playpause"); break;
+            case "next": press("nexttrack", "control-button-skip-forward"); break;
+            case "previous": press("previoustrack", "control-button-skip-back"); break;
+            case "toggleShuffle": byID("control-button-shuffle")?.click(); break;
+            case "toggleRepeat": byID("control-button-repeat")?.click(); break;
+          }
+          setTimeout(() => soon(), 500);
+        },
+        seek(seconds) {
+          if (handlers.seekto) handlers.seekto({ action: "seekto", seekTime: seconds });
+          setTimeout(() => soon(), 500);
+        }
+      };
+    })();
+    """#
+
+    /// Reads a report from the script. The page is a website, so nothing about
+    /// its contents is taken for granted. `nil` means nothing is playing there.
+    static func state(from body: Any) -> ScriptState? {
+        guard let body = body as? [String: Any] else { return nil }
+        func text(_ key: String) -> String { String((body[key] as? String ?? "").prefix(500)) }
+        func seconds(_ key: String) -> TimeInterval? {
+            guard let value = (body[key] as? NSNumber)?.doubleValue, value.isFinite, value >= 0 else { return nil }
+            return value
+        }
+        let title = text("title")
+        guard !title.isEmpty else { return nil }
+        let track = MediaTrack(
+            player: .spotify, title: title, artist: text("artist"), album: text("album"),
+            isPlaying: body["playing"] as? Bool ?? false,
+            duration: seconds("duration").flatMap { $0 > 0 ? $0 : nil }
+        )
+        return ScriptState(
+            track: track, artworkURL: text("artwork").isEmpty ? nil : text("artwork"),
+            position: seconds("position"), shuffle: body["shuffle"] as? Bool, repeating: body["repeat"] as? Bool
+        )
+    }
+}
+
 /// The web page behind the drop-down. A protocol so the drop-down can be tested
 /// without loading anything.
 @MainActor
 protocol SpotifyPage: AnyObject {
     var view: NSView { get }
     var onStatus: ((SpotifyPageStatus) -> Void)? { get set }
+    /// Called when what the page itself is playing changes.
+    var onPlayback: ((ScriptState?) -> Void)? { get set }
+    func send(_ command: MediaCommand)
+    func seek(to seconds: TimeInterval)
     func load()
     func reload()
     func goBack()
@@ -53,25 +192,47 @@ struct SpotifyPageStatus: Equatable {
 }
 
 /// Spotify's own web player. The user signs in on Spotify's page; the session
-/// is kept by WebKit in Perch's own storage, and Perch never reads it.
+/// is kept by WebKit in Perch's own storage, and Perch never reads it. All that
+/// Perch takes from the page is what is playing (see `SpotifyBridge`).
 @MainActor
 final class SpotifyWebPage: NSObject, SpotifyPage, WKNavigationDelegate, WKUIDelegate {
-    private let web: WKWebView
+    /// Passes messages on without keeping the page alive.
+    private final class Receiver: NSObject, WKScriptMessageHandler {
+        weak var page: SpotifyWebPage?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == SpotifyBridge.host else { return }
+            page?.onPlayback?(SpotifyBridge.state(from: message.body))
+        }
+    }
+
+    let web: WKWebView
     private var observations: [NSKeyValueObservation] = []
     private var status = SpotifyPageStatus()
 
     var view: NSView { web }
     var onStatus: ((SpotifyPageStatus) -> Void)?
+    var onPlayback: ((ScriptState?) -> Void)?
 
-    override init() {
+    init(dataStore: WKWebsiteDataStore? = nil) {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = dataStore ?? .default()
+        // Perch's play button is not a click inside the page.
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        // Still answers Perch's buttons while it is closed.
+        configuration.preferences.inactiveSchedulingPolicy = .throttle
+        let receiver = Receiver()
+        configuration.userContentController.add(receiver, name: SpotifyBridge.messageName)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: SpotifyBridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
         // Spotify turns away browsers it does not recognise. This is Safari's
         // engine, and this is how Safari names itself.
         let version = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         configuration.applicationNameForUserAgent = "Version/\(version).0 Safari/605.1.15"
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        receiver.page = self
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
@@ -95,11 +256,21 @@ final class SpotifyWebPage: NSObject, SpotifyPage, WKNavigationDelegate, WKUIDel
 
     func goBack() { web.goBack() }
 
+    func send(_ command: MediaCommand) {
+        web.evaluateJavaScript("window.__perch?.send('\(command.rawValue)')")
+    }
+
+    func seek(to seconds: TimeInterval) {
+        web.evaluateJavaScript("window.__perch?.seek(\(max(0, seconds)))")
+    }
+
     func isPlayingAudio() async -> Bool { await web.requestMediaPlaybackState() == .playing }
 
     func close() {
         observations = []
         onStatus = nil
+        onPlayback = nil
+        web.configuration.userContentController.removeAllScriptMessageHandlers()
         web.stopLoading()
         web.navigationDelegate = nil
         web.uiDelegate = nil
@@ -145,6 +316,8 @@ final class SpotifyWebPage: NSObject, SpotifyPage, WKNavigationDelegate, WKUIDel
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         update { $0.error = nil }
+        // A new page has not started playing anything yet.
+        onPlayback?(nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -158,6 +331,7 @@ final class SpotifyWebPage: NSObject, SpotifyPage, WKNavigationDelegate, WKUIDel
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         update { $0.error = "The page stopped working." }
+        onPlayback?(nil)
     }
 }
 
@@ -182,6 +356,8 @@ final class SpotifyBrowser: ObservableObject {
     private var release: ScheduledTask?
     /// Opens the desktop app's window instead.
     var openInApp: () -> Void = {}
+    /// Told what the page itself is playing.
+    var onPlayback: (ScriptState?) -> Void = { _ in }
 
     init(context: ModuleContext, makePage: @escaping @MainActor () -> SpotifyPage = { SpotifyWebPage() }) {
         self.context = context
@@ -204,6 +380,7 @@ final class SpotifyBrowser: ObservableObject {
         if page == nil {
             let page = makePage()
             page.onStatus = { [weak self] in self?.status = $0 }
+            page.onPlayback = { [weak self] in self?.onPlayback($0) }
             self.page = page
             page.load()
         } else if status.error != nil {
@@ -244,9 +421,11 @@ final class SpotifyBrowser: ObservableObject {
     }
 
     private func discard() {
-        page?.close()
-        page = nil
+        guard let page else { return }
+        page.close()
+        self.page = nil
         status = SpotifyPageStatus()
+        onPlayback(nil)
     }
 
     private func scheduleRelease() {

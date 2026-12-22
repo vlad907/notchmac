@@ -162,6 +162,25 @@ final class FakeWindows: WindowControlling {
         // The next window comes to the front.
         if minimized { focused = nil }
     }
+
+    var open: [FakeWindow] = []
+    var forward: [FakeWindow] = []
+    /// How quickly a window that is brought forward becomes the active one.
+    var activatesAtOnce = true
+
+    func openWindows() -> [SwitchableWindow] {
+        // Front to back, as apps list them.
+        let front = open.filter { $0 === focused } + open.filter { $0 !== focused }
+        return front.map { SwitchableWindow(handle: $0, appName: "App", title: "", icon: nil) }
+    }
+
+    func activeWindow() -> WindowHandle? { focused }
+
+    func bringForward(_ window: WindowHandle) {
+        guard let window = window as? FakeWindow else { return }
+        forward.append(window)
+        if activatesAtOnce { focused = window }
+    }
 }
 
 @MainActor
@@ -627,6 +646,71 @@ final class FakeOverlays: NotchOverlayPresenting {
         _ = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
         press(.nextDisplay)
         #expect(windows.applied.isEmpty)
+    }
+
+    // MARK: - Switching windows
+
+    private func openThree() -> [FakeWindow] {
+        windows.open = (0..<3).map { FakeWindow(frame: CGRect(x: CGFloat($0) * 10, y: 50, width: 500, height: 400)) }
+        windows.focused = windows.open[0]
+        return windows.open
+    }
+
+    @Test func steppingVisitsEveryWindowInTurnAndComesBack() {
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        for _ in 0..<4 { press(.nextWindow) }
+        #expect(windows.forward.map { w in all.firstIndex { $0 === w } } == [1, 2, 0, 1])
+        press(.previousWindow)
+        #expect(windows.focused === all[0])
+        #expect(model.switchIndex == 0 && model.switchList.count == 3)
+    }
+
+    @Test func quickPressesDoNotWaitForAppsToComeForward() {
+        windows.activatesAtOnce = false
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        press(.nextWindow)
+        press(.nextWindow)
+        #expect(windows.forward.map { w in all.firstIndex { $0 === w } } == [1, 2])
+    }
+
+    @Test func closedAndNewWindowsAreNoticed() {
+        let model = makeModel()
+        model.activate()
+        let all = openThree()
+        press(.nextWindow)
+        windows.open.remove(at: 2)
+        let new = FakeWindow(frame: .zero)
+        windows.open.append(new)
+        press(.nextWindow)
+        #expect(windows.focused === new)
+        press(.nextWindow)
+        #expect(windows.focused === all[0])
+    }
+
+    @Test func theIconRowGoesAwayByItselfAndLeavesNothingBehind() {
+        let model = makeModel()
+        model.activate()
+        _ = openThree()
+        press(.nextWindow)
+        #expect(overlays.isShowing)
+        scheduler.advance(by: 2)
+        #expect(!overlays.isShowing && model.switchList.isEmpty)
+        #expect(scheduler.pendingCount == 0)
+
+        windows.open = []
+        press(.nextWindow)
+        #expect(!overlays.isShowing)
+    }
+
+    @Test func theIconRowStaysAroundTheCurrentWindow() {
+        #expect(WindowSwitcherView.shown(count: 4, index: 3) == 0..<4)
+        #expect(WindowSwitcherView.shown(count: 30, index: 0) == 0..<11)
+        #expect(WindowSwitcherView.shown(count: 30, index: 15) == 10..<21)
+        #expect(WindowSwitcherView.shown(count: 30, index: 29) == 19..<30)
     }
 
     @Test func shortcutsAreReleasedWithTheModuleAndNeedPermission() {

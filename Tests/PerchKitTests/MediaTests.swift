@@ -131,6 +131,8 @@ final class FakeMediaNotifications: MediaNotificationSource {
     private let scheduler = ManualScheduler()
     private let windows = FakeWindows()
     private let opened = Opened()
+    private let page = FakePage()
+    private let overlays = FakeOverlays()
     private let screen = SnapScreen(
         frame: CGRect(x: 0, y: 0, width: 1736, height: 1133),
         visibleFrame: CGRect(x: 0, y: 0, width: 1684, height: 1088)
@@ -151,12 +153,14 @@ final class FakeMediaNotifications: MediaNotificationSource {
         let clock = clock
         let opened = opened
         let screen = screen
+        let page = page
         let context = ModuleContext(
             moduleID: "media",
             defaults: defaults,
             storageDirectory: URL(fileURLWithPath: NSTemporaryDirectory()),
             scheduler: scheduler,
             now: { clock.now },
+            overlays: overlays,
             liveActivitySink: { recorder.liveActivities.append($0 != nil) }
         )
         return MediaViewModel(
@@ -171,7 +175,8 @@ final class FakeMediaNotifications: MediaNotificationSource {
             windows: windows,
             screens: { [screen] },
             pointer: { CGPoint(x: 868, y: 1100) },
-            openPlayer: { opened.players.append($0) }
+            openPlayer: { opened.players.append($0) },
+            makePage: { page }
         )
     }
 
@@ -507,6 +512,95 @@ final class FakeMediaNotifications: MediaNotificationSource {
         #expect(windows.applied.isEmpty)
     }
 
+    // MARK: - Music playing in the drop-down
+
+    private func webState(_ title: String, playing: Bool = true, artwork: String? = "https://i.scdn.co/image/1", position: TimeInterval = 10) -> ScriptState {
+        ScriptState(
+            track: MediaTrack(player: .spotify, title: title, artist: "Band", album: "Record", isPlaying: playing, duration: 200),
+            artworkURL: artwork, position: position, shuffle: true, repeating: false
+        )
+    }
+
+    @Test func musicInTheDropDownShowsAndIsControlledThere() async {
+        recorder.running = []
+        let model = makeModel()
+        model.activate()
+        model.browse()
+        #expect(opened.players.isEmpty)
+        page.onPlayback?(webState("Web song"))
+        #expect(model.track?.title == "Web song")
+        #expect(model.isFromWeb && model.controlAccess == .granted)
+        #expect(model.shuffle == true)
+        #expect(model.position(at: clock.now) == 10)
+        #expect(recorder.liveActivities.last == true)
+        await model.artworkTask?.value
+        #expect(await downloads.urls.map(\.absoluteString) == ["https://i.scdn.co/image/1"])
+
+        await model.send(.playPause)
+        await model.send(.next)
+        await model.seek(toFraction: 0.5)
+        #expect(page.commands == [.playPause, .next])
+        #expect(page.seeks == [100])
+        // A script would launch the app.
+        #expect(await scripts.sources.isEmpty)
+    }
+
+    @Test func aCoverThatArrivesLateIsStillShown() async {
+        recorder.running = []
+        let model = makeModel()
+        model.activate()
+        model.browse()
+        page.onPlayback?(webState("Web song", artwork: nil))
+        await model.artworkTask?.value
+        #expect(await downloads.urls.isEmpty)
+        page.onPlayback?(webState("Web song"))
+        await model.artworkTask?.value
+        #expect(await downloads.urls.count == 1)
+        #expect(await scripts.sources.isEmpty)
+    }
+
+    @Test func whicheverIsPlayingIsShown() {
+        let model = makeModel()
+        model.activate()
+        model.browse()
+        notifications.post(.spotify, playing)
+        // Paused in the page: the app, which is playing, stays.
+        page.onPlayback?(webState("Web song", playing: false))
+        #expect(model.track?.title == "Song" && !model.isFromWeb)
+        page.onPlayback?(nil)
+        #expect(model.track?.title == "Song")
+
+        page.onPlayback?(webState("Web song"))
+        #expect(model.isFromWeb)
+        // The app stopping does not clear what the page plays.
+        notifications.post(.spotify, ["Player State": "Stopped"])
+        #expect(model.track?.title == "Web song")
+        page.onPlayback?(webState("Web song", playing: false))
+        notifications.post(.spotify, playing)
+        #expect(model.track?.title == "Song" && !model.isFromWeb)
+    }
+
+    @Test func theTrackGoesWhenThePageDoes() {
+        let model = makeModel()
+        model.activate()
+        model.browse()
+        page.onPlayback?(webState("Web song"))
+        model.deactivate()
+        #expect(model.track == nil && !model.isFromWeb)
+        #expect(recorder.liveActivities.last == false)
+    }
+
+    @Test func reportsFromThePageAreChecked() {
+        #expect(SpotifyBridge.state(from: NSNull()) == nil)
+        #expect(SpotifyBridge.state(from: ["title": ""]) == nil)
+        #expect(SpotifyBridge.state(from: ["title": 5]) == nil)
+        let odd = SpotifyBridge.state(from: [
+            "title": String(repeating: "x", count: 9_000), "position": -4.0, "duration": Double.infinity, "playing": "yes",
+        ] as [String: Any])
+        #expect(odd?.track.title.count == 500)
+        #expect(odd?.position == nil && odd?.track.duration == nil && odd?.track.isPlaying == false)
+    }
+
     @Test func scriptsForSeekingAndToggles() {
         #expect(MediaScripts.seek(.music, to: 12.5) == "tell application \"Music\" to set player position to 12.50")
         #expect(MediaScripts.seek(.spotify, to: -3) == "tell application \"Spotify\" to set player position to 0.00")
@@ -529,7 +623,12 @@ final class FakeMediaNotifications: MediaNotificationSource {
 final class FakePage: SpotifyPage {
     let view = NSView()
     var onStatus: ((SpotifyPageStatus) -> Void)?
+    var onPlayback: ((ScriptState?) -> Void)?
+    var commands: [MediaCommand] = []
+    var seeks: [TimeInterval] = []
     var loads = 0, reloads = 0
+    func send(_ command: MediaCommand) { commands.append(command) }
+    func seek(to seconds: TimeInterval) { seeks.append(seconds) }
     var isPlaying = false
     var isClosed = false
     func load() { loads += 1 }
@@ -720,5 +819,74 @@ final class FakePage: SpotifyPage {
         let colors = MediaColor.palette(of: cover([(rgb(0, 0, 0), 5), (rgb(1, 1, 1), 5)]))
         #expect(colors.count == 2)
         #expect(colors.allSatisfy { $0.redComponent == $0.blueComponent })
+    }
+}
+
+/// Runs the page script in WebKit against a stand-in page, with no network.
+/// Slow and in need of a window server, so only on request: `PERCH_WEB_TEST=1`.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["PERCH_WEB_TEST"] != nil))
+struct SpotifyBridgeTests {
+    private static let html = """
+    <button data-testid="control-button-shuffle" aria-checked="false"
+      onclick="this.setAttribute('aria-checked','true')">s</button>
+    <script>
+    // Ten seconds of near-silence as a WAV file, in an element that is never attached.
+    const n = 80000, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+    const w = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0));
+    w(0,"RIFF"); v.setUint32(4,36+n,true); w(8,"WAVEfmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+    v.setUint32(24,8000,true); v.setUint32(28,8000,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,"data"); v.setUint32(40,n,true);
+    b.fill(128, 44);
+    const audio = document.createElement("audio");
+    audio.src = URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
+    const song = t => navigator.mediaSession.metadata = new MediaMetadata({ title: t, artist: "Band", album: "Record",
+      artwork: [{ src: "https://i.scdn.co/image/small" }, { src: "https://i.scdn.co/image/large" }] });
+    navigator.mediaSession.setActionHandler("play", () => audio.play());
+    navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+    navigator.mediaSession.setActionHandler("nexttrack", () => song("Second"));
+    navigator.mediaSession.setActionHandler("seekto", d => audio.currentTime = d.seekTime);
+    song("First"); audio.play();
+    </script>
+    """
+
+    @Test func reportsAndObeys() async throws {
+        let page = SpotifyWebPage(dataStore: .nonPersistent())
+        let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 400, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(page.view)
+        window.orderFrontRegardless()
+        var states: [ScriptState?] = []
+        page.onPlayback = { states.append($0) }
+        func until(_ what: String, _ test: (ScriptState?) -> Bool) async throws {
+            for _ in 0..<60 {
+                if let last = states.last, test(last) { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            Issue.record("never happened: \(what), last \(String(describing: states.last))")
+        }
+        page.web.loadHTMLString(Self.html, baseURL: SpotifyWeb.home)
+        try await until("playing") { $0?.track.title == "First" && $0?.track.isPlaying == true }
+        #expect(states.last??.artworkURL == "https://i.scdn.co/image/large")
+        #expect(states.last??.track.duration == 10)
+        #expect(states.last??.shuffle == false)
+        page.send(.toggleShuffle)
+        try await until("shuffle") { $0?.shuffle == true }
+
+        // Closing the drop-down takes the page off screen; it must carry on.
+        page.view.removeFromSuperview()
+        let count = states.count
+        try await Task.sleep(for: .seconds(2))
+        #expect(await page.isPlayingAudio())
+        #expect(states.count == count)
+        page.send(.playPause)
+        try await until("paused") { $0?.track.isPlaying == false }
+        page.send(.playPause)
+        try await until("resumed") { $0?.track.isPlaying == true }
+        page.seek(to: 7)
+        try await until("seek") { ($0?.position ?? 0) >= 6.9 }
+        page.send(.next)
+        try await until("next") { $0?.track.title == "Second" }
+        page.close()
+        window.close()
     }
 }

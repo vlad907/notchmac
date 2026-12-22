@@ -143,3 +143,63 @@ final class FakeHotkeys: HotkeyRegistering {
         #expect(center.entries.map(\.id) == ["clipboard.open"])
     }
 }
+
+@MainActor
+@Suite struct CheatSheetTests {
+    private let defaults: UserDefaults
+    private let keys = FakeHotkeys()
+    private let overlays = FakeOverlays()
+
+    init() {
+        let name = "perch.tests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+    }
+
+    private func sheet(_ center: HotkeyCenter, order: [String] = ["windows", "clipboard"]) -> CheatSheet {
+        CheatSheet(entries: center.entries, order: order) { $0.capitalized }
+    }
+
+    @Test func itListsWhatIsInEffectWithTheUsersOwnKeys() {
+        let center = HotkeyCenter(registrar: keys, defaults: defaults)
+        for command in SnapCommand.allCases { center.add(command.hotkey, moduleID: "windows") {} }
+        center.setCombo(KeyCombo(kVK_F5, []), for: "windows.left")
+        center.setCombo(nil, for: "windows.right")
+        let sections = sheet(center).columns.flatMap { $0 }
+        #expect(sections.map(\.title) == ["Windows"])
+        #expect(sections[0].rows.count == SnapCommand.allCases.count - 1)
+        #expect(sections[0].rows[0] == CheatSheet.Row(keys: "F5", title: "Move left"))
+    }
+
+    @Test func sectionsShareTwoColumnsAndPickerKeysComeWithTheClipboard() {
+        let center = HotkeyCenter(registrar: keys, defaults: defaults)
+        for command in SnapCommand.allCases { center.add(command.hotkey, moduleID: "windows") {} }
+        center.add(ClipboardViewModel.openAction, moduleID: "clipboard") {}
+        center.add(CheatSheetController.action, moduleID: CheatSheet.shellID) {}
+        let sheet = sheet(center)
+        #expect(sheet.columns.map { $0.map(\.title) } == [["Windows"], ["Clipboard", "In clipboard history", "Perch"]])
+        #expect(sheet.size.width == 628)
+        #expect(sheet.size.height < 400)
+    }
+
+    @Test func theShortcutOpensAndClosesIt() {
+        let center = HotkeyCenter(registrar: keys, defaults: defaults)
+        let modules = ModuleStore(
+            types: [], defaults: defaults, scheduler: ManualScheduler(), storageRoot: FileManager.default.temporaryDirectory
+        )
+        let controller = CheatSheetController(
+            hotkeys: center, modules: modules, overlays: overlays, displays: { [.zero] }, openSettings: {}
+        )
+        let combo = CheatSheetController.action.defaultCombo!
+        keys.press(combo)
+        #expect(controller.isOpen && overlays.isShowing)
+        keys.press(combo)
+        #expect(!controller.isOpen && !overlays.isShowing)
+    }
+
+    @Test func noTwoDefaultShortcutsClash() {
+        let combos = SnapCommand.allCases.map(\.hotkey.defaultCombo)
+            + [ClipboardViewModel.openAction.defaultCombo, CheatSheetController.action.defaultCombo]
+        #expect(Set(combos).count == combos.count)
+    }
+}

@@ -30,6 +30,7 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
     private var environment: ShellEnvironment?
     private var screenManager: ScreenManager?
     private var settingsWindow: SettingsWindowController?
+    private var cheatSheet: CheatSheetController?
     private var cancellables = Set<AnyCancellable>()
 
     public override init() {
@@ -81,6 +82,9 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
 
         modules.overlayPresenter = screenManager
+        cheatSheet = CheatSheetController(hotkeys: hotkeys, modules: modules, overlays: screenManager) { [weak settingsWindow] in
+            settingsWindow?.show()
+        }
         screenManager.start()
         modules.start()
         installStatusItem()
@@ -109,6 +113,9 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
+        let shortcutsItem = NSMenuItem(title: "Keyboard Shortcuts", action: #selector(showCheatSheet), keyEquivalent: "")
+        shortcutsItem.target = self
+        menu.addItem(shortcutsItem)
         menu.addItem(settingsItem)
         menu.addItem(.separator())
         menu.addItem(
@@ -118,6 +125,10 @@ public final class PerchAppDelegate: NSObject, NSApplicationDelegate {
         )
         item.menu = menu
         statusItem = item
+    }
+
+    @objc private func showCheatSheet() {
+        cheatSheet?.toggle()
     }
 
     @objc private func openSettings() {

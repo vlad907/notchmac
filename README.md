@@ -131,13 +131,15 @@ All of these can be changed or cleared in Settings → Shortcuts, and work in ev
 | ⌃⌥↓ | One step down: full size, normal size, minimised; or half, bottom quarter, minimised. ⌃⌥↑ straight after brings the window back |
 | ⌃⌥U, I, J, K | Top left, top right, bottom left, bottom right corner |
 | ⌃⌥⇧← / ⌃⌥⇧→ | Move the window to the previous / next display |
+| ⌃⌥⇥ / ⌃⌥⇧⇥ | Next / previous window on this desktop, including those at the side in Stage Manager |
+| ⌃⌥/ | Cheat sheet of every shortcut in effect (also in the menu bar menu) |
 | ⌘⇧V | Clipboard history: type to search, arrows and Return or ⌘1–9 to paste |
 
 A module offers a shortcut with `context.addHotkey(_:handler:)` in `activate()` and releases them with `context.removeHotkeys()` in `deactivate()`.
 
 ## Browsing Spotify
 
-Browse opens Spotify's own web player in a drop-down under the notch. This is the one place Perch loads a website, and only when it is opened. Signing in happens on Spotify's page; WebKit keeps the session in Perch's own storage and Perch does not read it. Only Spotify and the sign-in pages it offers load there; other links open in the default browser. The page is released ten minutes after closing unless it is playing. "Open in app" shows the desktop app's window instead, and Apple Music always does.
+Browse opens Spotify's own web player in a drop-down under the notch. This is the one place Perch loads a website, and only when it is opened. Signing in happens on Spotify's page; WebKit keeps the session in Perch's own storage and Perch does not read it. When the page itself plays music, a small script tells Perch the song, cover, position and shuffle state, so the strip, panel and buttons work without the Spotify app. Only Spotify and the sign-in pages it offers load there; other links open in the default browser. The page is released ten minutes after closing unless it is playing. "Open in app" shows the desktop app's window instead, and Apple Music always does.
 
 ## Clipboard privacy
 

@@ -43,6 +43,7 @@ final class WindowSnapViewModel: ObservableObject {
     private let context: ModuleContext
     private let windows: WindowControlling
     private let mouse: MouseDragSource
+    private let pointer: @MainActor () -> CGPoint
     private let screens: @MainActor () -> [SnapScreen]
 
     private var drag: Drag = .idle
@@ -74,12 +75,28 @@ final class WindowSnapViewModel: ObservableObject {
     private var minimized: (window: WindowHandle, at: Date)?
     static let unminimizeWindow: TimeInterval = 3
 
+    /// The windows being stepped through, for the row of icons.
+    @Published private(set) var switchList: [SwitchableWindow] = []
+    @Published private(set) var switchIndex = 0
+    /// Keeps the windows in one order from press to press. Apps list theirs
+    /// front to back, which changes with every step.
+    private var ring: [WindowHandle] = []
+    private var lastSwitch: (window: WindowHandle, at: Date)?
+    private var hideSwitcher: ScheduledTask?
+    private var switcherID: String { context.moduleID + ".switcher" }
+    static let switcherDuration: TimeInterval = 1.2
+    /// An app takes a moment to come forward; until then the last window
+    /// switched to counts as the current one.
+    static let switchSettle: TimeInterval = 0.8
+
     init(
         context: ModuleContext,
         windows: WindowControlling? = nil,
         mouse: MouseDragSource? = nil,
-        screens: @escaping @MainActor () -> [SnapScreen] = WindowSystem.screens
+        screens: @escaping @MainActor () -> [SnapScreen] = WindowSystem.screens,
+        pointer: @escaping @MainActor () -> CGPoint = MediaSystem.pointerLocation
     ) {
+        self.pointer = pointer
         self.context = context
         let windows = windows ?? AXWindowController()
         self.windows = windows
@@ -112,6 +129,9 @@ final class WindowSnapViewModel: ObservableObject {
         context.removeHotkeys()
         snapped = []
         minimized = nil
+        ring = []
+        lastSwitch = nil
+        closeSwitcher()
         monitor?.cancel()
         monitor = nil
         pendingApply?.cancel()
@@ -253,6 +273,10 @@ final class WindowSnapViewModel: ObservableObject {
             windows.setMinimized(false, last.window)
             return
         }
+        if command == .nextWindow || command == .previousWindow {
+            switchWindow(command == .nextWindow ? 1 : -1)
+            return
+        }
         guard let (window, frame, screen) = focusedWindow() else { return }
         if command == .previousDisplay || command == .nextDisplay {
             move(window, frame: frame, from: screen, offset: command == .nextDisplay ? 1 : -1)
@@ -280,6 +304,51 @@ final class WindowSnapViewModel: ObservableObject {
         case .minimize:
             minimize(window)
         }
+    }
+
+    // MARK: - Switching windows
+
+    /// Brings the next or previous window forward. Works the same with and
+    /// without Stage Manager, where it brings the window's group to the middle.
+    private func switchWindow(_ offset: Int) {
+        refreshTrust()
+        guard isTrusted else { return }
+        let open = windows.openWindows()
+        ring = ring.filter { known in open.contains { $0.handle.isSame(as: known) } }
+        for window in open where !ring.contains(where: { $0.isSame(as: window.handle) }) { ring.append(window.handle) }
+        guard !ring.isEmpty else { return }
+
+        var current = windows.activeWindow()
+        if let lastSwitch, context.now().timeIntervalSince(lastSwitch.at) < Self.switchSettle { current = lastSwitch.window }
+        let index = current.flatMap { active in ring.firstIndex { $0.isSame(as: active) } }
+        // From something that is not in the list, start at either end.
+        let next = index.map { ($0 + offset + ring.count) % ring.count } ?? (offset > 0 ? 0 : ring.count - 1)
+
+        // App names only: window titles can be private.
+        snapLog.debug("switch: \(open.map(\.appName).joined(separator: ", "), privacy: .public); from \(index ?? -1) to \(next)")
+        windows.bringForward(ring[next])
+        lastSwitch = (ring[next], context.now())
+        switchList = ring.compactMap { known in open.first { $0.handle.isSame(as: known) } }
+        switchIndex = next
+        showSwitcher()
+    }
+
+    private func showSwitcher() {
+        guard let screen = screens().first(where: { $0.frame.contains(pointer()) }) ?? screens().first else { return }
+        let overlay = NotchOverlay(id: switcherID, contentSize: WindowSwitcherView.size(count: switchList.count)) {
+            WindowSwitcherView(model: self)
+        }
+        _ = context.overlays?.presentOverlay(overlay, at: CGPoint(x: screen.frame.midX, y: screen.frame.midY))
+        hideSwitcher?.cancel()
+        hideSwitcher = context.scheduler.schedule(after: Self.switcherDuration) { [weak self] in self?.closeSwitcher() }
+    }
+
+    private func closeSwitcher() {
+        guard hideSwitcher != nil else { return }
+        hideSwitcher?.cancel()
+        hideSwitcher = nil
+        context.overlays?.dismissOverlay(id: switcherID)
+        switchList = []
     }
 
     private func minimize(_ window: WindowHandle) {

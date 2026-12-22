@@ -39,6 +39,10 @@ final class MediaViewModel: ObservableObject {
 
     /// The web player that drops down from the notch.
     let browser: SpotifyBrowser
+    /// Whether the track is playing in the drop-down rather than in an app.
+    @Published private(set) var isFromWeb = false
+    /// The drop-down needs no permission to be controlled.
+    var controlAccess: Access { isFromWeb ? .granted : access }
     private(set) var artworkImage: NSImage?
     private(set) var refreshTask: Task<Void, Never>?
     private(set) var artworkTask: Task<Void, Never>?
@@ -94,6 +98,7 @@ final class MediaViewModel: ObservableObject {
         self.download = download
         access = Access(rawValue: context.defaults.string("access", default: "")) ?? .notRequested
         loadsRemoteArtwork = context.defaults.bool("loadsRemoteArtwork", default: true)
+        browser.onPlayback = { [weak self] in self?.handleWebPlayback($0) }
         browser.openInApp = { [weak self] in
             self?.browser.close()
             self?.dockPlayerWindow(.spotify)
@@ -118,8 +123,9 @@ final class MediaViewModel: ObservableObject {
     }
 
     func deactivate() {
-        isActive = false
+        // First, so that a track it was playing is cleared.
         browser.shutDown()
+        isActive = false
         tokens.forEach { $0.cancel() }
         tokens = []
         followUp?.cancel()
@@ -146,6 +152,26 @@ final class MediaViewModel: ObservableObject {
         if access == .granted { scheduleFollowUp() }
     }
 
+    private func handleWebPlayback(_ state: ScriptState?) {
+        guard isActive else { return }
+        guard let state else {
+            guard isFromWeb else { return }
+            apply(nil, position: nil, from: .spotify, web: true)
+            // An app may have been paused in the background all along.
+            if access == .granted { scheduleFollowUp() }
+            return
+        }
+        let key = state.track.key
+        // The page may name the song before its cover.
+        let coverIsLate = track?.key == key && remoteArtwork[key] == nil && state.artworkURL != nil
+        if let address = state.artworkURL { remoteArtwork[key] = address }
+        apply(state.track, position: state.position, from: .spotify, web: true)
+        guard isFromWeb else { return }
+        shuffle = state.shuffle
+        repeating = state.repeating
+        if coverIsLate, artworkData == nil { loadArtwork() }
+    }
+
     /// Asks every running player what it is doing. The first call makes macOS
     /// show its permission prompt.
     func refresh() async {
@@ -162,7 +188,7 @@ final class MediaViewModel: ObservableObject {
                 if let parsed = MediaParsing.track(fromScript: text, player: player) {
                     remoteArtwork[parsed.track.key] = parsed.artworkURL
                     apply(parsed.track, position: parsed.position, from: player)
-                    if track?.player == player {
+                    if track?.player == player, !isFromWeb {
                         shuffle = parsed.shuffle
                         repeating = parsed.repeating
                     }
@@ -174,6 +200,10 @@ final class MediaViewModel: ObservableObject {
     }
 
     func send(_ command: MediaCommand) async {
+        if isFromWeb {
+            browser.page?.send(command)
+            return
+        }
         guard let player = track?.player ?? MediaPlayer.allCases.first(where: isRunning) else { return }
         let outcome = await scripts.run(MediaScripts.command(command, player))
         guard isActive else { return }
@@ -195,6 +225,10 @@ final class MediaViewModel: ObservableObject {
         guard isActive, let track, let duration = track.duration else { return }
         let seconds = min(max(0, fraction), 1) * duration
         anchor = PositionAnchor(position: seconds, at: context.now())
+        if isFromWeb {
+            browser.page?.seek(to: seconds)
+            return
+        }
         let outcome = await scripts.run(MediaScripts.seek(track.player, to: seconds))
         guard isActive else { return }
         switch outcome {
@@ -275,10 +309,11 @@ final class MediaViewModel: ObservableObject {
 
     // MARK: - State
 
-    private func apply(_ parsed: MediaTrack?, position: TimeInterval?, from player: MediaPlayer) {
+    private func apply(_ parsed: MediaTrack?, position: TimeInterval?, from player: MediaPlayer, web: Bool = false) {
+        let isSameSource = track?.player == player && isFromWeb == web
         if var parsed {
             // A paused player does not take over from one that is playing.
-            if let current = track, current.player != player, current.isPlaying, !parsed.isPlaying {
+            if let current = track, !isSameSource, current.isPlaying, !parsed.isPlaying {
                 return
             }
             let now = context.now()
@@ -293,21 +328,24 @@ final class MediaViewModel: ObservableObject {
                 // Paused or resumed: carry on from where playback had got to.
                 anchor = PositionAnchor(position: self.position(at: now) ?? 0, at: now)
             }
-            if track?.player != player {
+            if !isSameSource {
                 shuffle = nil
                 repeating = nil
             }
             track = parsed
+            if isFromWeb != web { isFromWeb = web }
             if changed {
                 setArtwork(nil)
                 loadArtwork()
             }
-        } else if track?.player == player {
+        } else if isSameSource {
             track = nil
+            if isFromWeb { isFromWeb = false }
             anchor = nil
             shuffle = nil
             repeating = nil
             artworkTask?.cancel()
+            artworkTask = nil
             setArtwork(nil)
         }
         publishLiveActivity()
@@ -334,7 +372,7 @@ final class MediaViewModel: ObservableObject {
     private func loadArtwork() {
         artworkTask?.cancel()
         artworkTask = nil
-        guard isActive, access == .granted, let track else { return }
+        guard isActive, controlAccess == .granted, let track else { return }
         let key = track.key
         artworkTask = Task { [weak self] in
             guard let self else { return }
@@ -355,7 +393,8 @@ final class MediaViewModel: ObservableObject {
         case .spotify:
             guard loadsRemoteArtwork else { return nil }
             var address = remoteArtwork[track.key]
-            if address == nil, case .success(let text, _) = await scripts.run(MediaScripts.state(.spotify)) {
+            // Asking the app would launch it if only the drop-down is playing.
+            if address == nil, !isFromWeb, case .success(let text, _) = await scripts.run(MediaScripts.state(.spotify)) {
                 address = MediaParsing.track(fromScript: text, player: .spotify)?.artworkURL
                 remoteArtwork[track.key] = address
             }

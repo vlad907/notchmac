@@ -225,4 +225,17 @@ struct SnapshotTests {
         }
         .frame(width: 150, height: 24).background(Color.black))
     }
+
+    @Test func cheatSheet() async throws {
+        let suiteName = "perch.snapshots.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let center = HotkeyCenter(registrar: FakeHotkeys(), defaults: defaults)
+        for command in SnapCommand.allCases { center.add(command.hotkey, moduleID: "windows") {} }
+        center.add(ClipboardViewModel.openAction, moduleID: "clipboard") {}
+        center.add(CheatSheetController.action, moduleID: CheatSheet.shellID) {}
+        let sheet = CheatSheet(entries: center.entries, order: ["windows", "clipboard"]) { $0.capitalized }
+        try await save("cheatsheet", CGSize(width: sheet.size.width + 44, height: sheet.size.height + 30),
+            CheatSheetView(sheet: sheet) {}.frame(width: sheet.size.width, height: sheet.size.height).padding(.horizontal, 22).padding(.vertical, 15).background(Color.black))
+    }
 }

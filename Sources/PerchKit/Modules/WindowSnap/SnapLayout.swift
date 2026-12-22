@@ -41,6 +41,7 @@ public enum SnapCommand: String, CaseIterable, Sendable {
     case down = "restore"
     case topLeft, topRight, bottomLeft, bottomRight
     case previousDisplay, nextDisplay
+    case nextWindow, previousWindow
 
     enum Step: Equatable {
         case layout(String)
@@ -91,7 +92,7 @@ public enum SnapCommand: String, CaseIterable, Sendable {
         case (.topRight, _): return .layout("top-right")
         case (.bottomLeft, _): return .layout("bottom-left")
         case (.bottomRight, _): return .layout("bottom-right")
-        case (.previousDisplay, _), (.nextDisplay, _): return .nothing
+        case (.previousDisplay, _), (.nextDisplay, _), (.nextWindow, _), (.previousWindow, _): return .nothing
         }
     }
 
@@ -111,6 +112,8 @@ public enum SnapCommand: String, CaseIterable, Sendable {
         case .bottomRight: return "Bottom right corner"
         case .previousDisplay: return "Move to previous display"
         case .nextDisplay: return "Move to next display"
+        case .nextWindow: return "Next window"
+        case .previousWindow: return "Previous window"
         }
     }
 
@@ -127,6 +130,8 @@ public enum SnapCommand: String, CaseIterable, Sendable {
         case .bottomRight: return KeyCombo(kVK_ANSI_K, [.control, .option])
         case .previousDisplay: return KeyCombo(kVK_LeftArrow, [.control, .option, .shift])
         case .nextDisplay: return KeyCombo(kVK_RightArrow, [.control, .option, .shift])
+        case .nextWindow: return KeyCombo(kVK_Tab, [.control, .option])
+        case .previousWindow: return KeyCombo(kVK_Tab, [.control, .option, .shift])
         }
     }
 }
