@@ -115,6 +115,8 @@ final class NotchWindowController {
         // Cleared first: giving up the keyboard must not look like losing it.
         panel.onResignKey = nil
         panel.keyHandler = nil
+        // A click anywhere in such an overlay gives it the keyboard back.
+        panel.becomesKeyOnlyIfNeeded = keyboard == nil
         if let keyboard {
             panel.makeKeyAndOrderFront(nil)
             panel.keyHandler = { event in MainActor.assumeIsolated { keyboard.onKey(event) } }

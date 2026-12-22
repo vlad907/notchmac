@@ -52,16 +52,15 @@ final class WindowSnapViewModel: ObservableObject {
     private var tiles: (contentRect: CGRect, screen: SnapScreen)?
     private var isActive = false
 
-    /// A window Perch has snapped, so that repeating a shortcut steps on and
-    /// "restore" knows where to go back to.
+    /// A window Perch has snapped, so that the next arrow steps on from there
+    /// and restoring knows where to go back to.
     private struct Snapped {
         let window: WindowHandle
         var original: CGRect
         var target: CGRect
         /// The frame the app actually took, which may differ from `target`.
         var result: CGRect
-        var command: SnapCommand?
-        var step: Int
+        var layoutID: String
 
         func isStillSnapped(_ frame: CGRect) -> Bool {
             SnapGeometry.isNear(frame, target) || SnapGeometry.isNear(frame, result)
@@ -70,6 +69,10 @@ final class WindowSnapViewModel: ObservableObject {
 
     private var snapped: [Snapped] = []
     static let maxRemembered = 40
+    /// The window last minimised from the keyboard. Another app is in front by
+    /// then, so ↑ brings this one back only if pressed soon after.
+    private var minimized: (window: WindowHandle, at: Date)?
+    static let unminimizeWindow: TimeInterval = 3
 
     init(
         context: ModuleContext,
@@ -108,6 +111,7 @@ final class WindowSnapViewModel: ObservableObject {
         isActive = false
         context.removeHotkeys()
         snapped = []
+        minimized = nil
         monitor?.cancel()
         monitor = nil
         pendingApply?.cancel()
@@ -242,24 +246,66 @@ final class WindowSnapViewModel: ObservableObject {
 
     /// Carries out a keyboard command on the front app's focused window.
     func perform(_ command: SnapCommand) {
-        guard isActive, let (window, frame, screen) = focusedWindow() else { return }
-        switch command {
-        case .restore:
-            guard let index = snapped.firstIndex(where: { $0.window.isSame(as: window) }) else { return }
-            windows.setFrame(snapped.remove(at: index).original, of: window)
-        case .previousDisplay:
-            move(window, frame: frame, from: screen, offset: -1)
-        case .nextDisplay:
-            move(window, frame: frame, from: screen, offset: 1)
-        default:
-            let ids = command.layoutIDs
-            var step = 0
-            if let last = record(for: window), last.command == command, last.isStillSnapped(frame) {
-                step = (last.step + 1) % ids.count
-            }
-            guard let layout = layouts.first(where: { $0.id == ids[step] }) else { return }
-            snap(window, to: layout, on: screen, command: command, step: step)
+        guard isActive else { return }
+        let last = minimized
+        minimized = nil
+        if command == .up, let last, context.now().timeIntervalSince(last.at) < Self.unminimizeWindow {
+            windows.setMinimized(false, last.window)
+            return
         }
+        guard let (window, frame, screen) = focusedWindow() else { return }
+        if command == .previousDisplay || command == .nextDisplay {
+            move(window, frame: frame, from: screen, offset: command == .nextDisplay ? 1 : -1)
+            return
+        }
+        switch command.step(from: currentLayout(of: window, frame: frame, on: screen)) {
+        case .nothing:
+            break
+        case .layout(let id):
+            snap(window, to: id, on: screen)
+        case .across(let id, let offset):
+            let destination = SnapGeometry.neighbour(of: screen, offset: offset, in: screens())
+            // Moved first, so that the size to restore is carried across too.
+            if destination != nil { move(window, frame: frame, from: screen, offset: offset) }
+            snap(window, to: id, on: destination ?? screen)
+        case .restore:
+            if let index = snapped.firstIndex(where: { $0.window.isSame(as: window) }) {
+                windows.setFrame(snapped.remove(at: index).original, of: window)
+            } else if command == .down {
+                // Filled by hand, so there is no earlier size to go back to.
+                minimize(window)
+            } else {
+                snap(window, to: command == .left ? "left-half" : "right-half", on: screen)
+            }
+        case .minimize:
+            minimize(window)
+        }
+    }
+
+    private func minimize(_ window: WindowHandle) {
+        windows.setMinimized(true, window)
+        minimized = (window, context.now())
+    }
+
+    /// The layout a window is in: the one Perch put it in, or else one it
+    /// happens to match.
+    private func currentLayout(of window: WindowHandle, frame: CGRect, on screen: SnapScreen) -> String? {
+        if let last = record(for: window) {
+            if last.isStillSnapped(frame) { return last.layoutID }
+            // Moved or resized by hand since: no longer snapped.
+            snapped.removeAll { $0.window.isSame(as: window) }
+        }
+        guard let primary = screens().first else { return nil }
+        return layouts.first {
+            SnapGeometry.isNear(frame, SnapGeometry.targetFrame(
+                for: $0, visibleFrame: screen.visibleFrame, primaryHeight: primary.frame.height
+            ), tolerance: 4)
+        }?.id
+    }
+
+    private func snap(_ window: WindowHandle, to layoutID: String, on screen: SnapScreen) {
+        guard let layout = layouts.first(where: { $0.id == layoutID }) else { return }
+        snap(window, to: layout, on: screen)
     }
 
     private func focusedWindow() -> (WindowHandle, CGRect, SnapScreen)? {
@@ -283,9 +329,7 @@ final class WindowSnapViewModel: ObservableObject {
         _ window: WindowHandle,
         to layout: SnapLayout,
         on screen: SnapScreen,
-        original: CGRect? = nil,
-        command: SnapCommand? = nil,
-        step: Int = 0
+        original: CGRect? = nil
     ) {
         guard let primary = screens().first, let before = original ?? windows.frame(of: window) else { return }
         let target = SnapGeometry.targetFrame(
@@ -300,7 +344,7 @@ final class WindowSnapViewModel: ObservableObject {
         windows.setFrame(target, of: window)
         remember(Snapped(
             window: window, original: restoreTo, target: target,
-            result: windows.frame(of: window) ?? target, command: command, step: step
+            result: windows.frame(of: window) ?? target, layoutID: layout.id
         ))
     }
 

@@ -37,6 +37,8 @@ final class MediaViewModel: ObservableObject {
         }
     }
 
+    /// The web player that drops down from the notch.
+    let browser: SpotifyBrowser
     private(set) var artworkImage: NSImage?
     private(set) var refreshTask: Task<Void, Never>?
     private(set) var artworkTask: Task<Void, Never>?
@@ -77,8 +79,10 @@ final class MediaViewModel: ObservableObject {
         windows: WindowControlling? = nil,
         screens: @escaping @MainActor () -> [SnapScreen] = WindowSystem.screens,
         pointer: @escaping @MainActor () -> CGPoint = MediaSystem.pointerLocation,
-        openPlayer: @escaping @MainActor (MediaPlayer) -> Void = MediaSystem.open
+        openPlayer: @escaping @MainActor (MediaPlayer) -> Void = MediaSystem.open,
+        makePage: @escaping @MainActor () -> SpotifyPage = { SpotifyWebPage() }
     ) {
+        browser = SpotifyBrowser(context: context, makePage: makePage)
         self.windows = windows ?? AXWindowController()
         self.screens = screens
         self.pointer = pointer
@@ -90,6 +94,10 @@ final class MediaViewModel: ObservableObject {
         self.download = download
         access = Access(rawValue: context.defaults.string("access", default: "")) ?? .notRequested
         loadsRemoteArtwork = context.defaults.bool("loadsRemoteArtwork", default: true)
+        browser.openInApp = { [weak self] in
+            self?.browser.close()
+            self?.dockPlayerWindow(.spotify)
+        }
     }
 
     // MARK: - Module lifecycle
@@ -111,6 +119,7 @@ final class MediaViewModel: ObservableObject {
 
     func deactivate() {
         isActive = false
+        browser.shutDown()
         tokens.forEach { $0.cancel() }
         tokens = []
         followUp?.cancel()
@@ -195,7 +204,20 @@ final class MediaViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Docking the player's window
+    // MARK: - Browsing playlists and albums
+
+    /// Spotify drops down as its web player. Apple Music, or a display without
+    /// a notch, gets the app's own window instead.
+    func browse() {
+        guard isActive else { return }
+        if dockablePlayer == .spotify, let screen = pointerScreen(), browser.open(on: screen) { return }
+        dockPlayerWindow()
+    }
+
+    private func pointerScreen() -> SnapScreen? {
+        let all = screens(), at = pointer()
+        return all.first { $0.frame.contains(at) } ?? all.first
+    }
 
     /// The player the panel is about: the one showing, else one that is running, else Spotify.
     var dockablePlayer: MediaPlayer {
@@ -205,9 +227,9 @@ final class MediaViewModel: ObservableObject {
     /// Brings the player's own window forward and places it under the notch, so
     /// playlists and albums can be browsed there. Moving another app's window
     /// needs the Accessibility permission; without it the player just opens.
-    func dockPlayerWindow() {
+    func dockPlayerWindow(_ player: MediaPlayer? = nil) {
         guard isActive else { return }
-        let player = dockablePlayer
+        let player = player ?? dockablePlayer
         openPlayer(player)
         guard windows.isTrusted else {
             windows.requestTrust()
@@ -222,10 +244,7 @@ final class MediaViewModel: ObservableObject {
         dockRetry = nil
         guard isActive else { return }
         if let window = windows.window(ofAppWithBundleID: player.bundleID) {
-            let all = screens()
-            guard let primary = all.first else { return }
-            let at = pointer()
-            let screen = all.first { $0.frame.contains(at) } ?? primary
+            guard let primary = screens().first, let screen = pointerScreen() else { return }
             let target = SnapGeometry.dockedFrame(size: Self.dockSize, screen: screen, primaryHeight: primary.frame.height)
             windows.setFrame(target, of: window)
             return

@@ -35,21 +35,63 @@ public struct SnapLayout: Identifiable, Equatable, Sendable {
 
 /// What can be done to the focused window from the keyboard.
 public enum SnapCommand: String, CaseIterable, Sendable {
-    case left, right, fill, restore
+    case left, right
+    // The raw values are what customised shortcuts are saved under.
+    case up = "fill"
+    case down = "restore"
     case topLeft, topRight, bottomLeft, bottomRight
     case previousDisplay, nextDisplay
 
-    /// The layouts this command steps through when it is repeated.
-    var layoutIDs: [String] {
-        switch self {
-        case .left: return ["left-half", "left-third", "left-two-thirds"]
-        case .right: return ["right-half", "right-third", "right-two-thirds"]
-        case .fill: return ["maximize"]
-        case .topLeft: return ["top-left"]
-        case .topRight: return ["top-right"]
-        case .bottomLeft: return ["bottom-left"]
-        case .bottomRight: return ["bottom-right"]
-        case .restore, .previousDisplay, .nextDisplay: return []
+    enum Step: Equatable {
+        case layout(String)
+        /// Past the edge: on to the display `offset` places along, or to
+        /// `layout` on this one when there is no other.
+        case across(layout: String, offset: Int)
+        case restore
+        case minimize
+        case nothing
+    }
+
+    /// Where the window goes next, given the layout it is in now (`nil` when it
+    /// is not snapped). The arrows follow Windows: ← and → move between the
+    /// sides, ↑ and ↓ between minimised, quarters, halves and full size.
+    func step(from layout: String?) -> Step {
+        switch (self, layout) {
+        case (.up, "maximize"): return .nothing
+        case (.up, "left-half"): return .layout("top-left")
+        case (.up, "right-half"): return .layout("top-right")
+        case (.up, "bottom-left"): return .layout("left-half")
+        case (.up, "bottom-right"): return .layout("right-half")
+        case (.up, _): return .layout("maximize")
+
+        case (.down, "left-half"): return .layout("bottom-left")
+        case (.down, "right-half"): return .layout("bottom-right")
+        case (.down, "top-left"): return .layout("left-half")
+        case (.down, "top-right"): return .layout("right-half")
+        case (.down, nil), (.down, "bottom-left"), (.down, "bottom-right"): return .minimize
+        case (.down, _): return .restore
+
+        case (.left, "left-half"): return .across(layout: "right-half", offset: -1)
+        case (.left, "top-left"): return .across(layout: "top-right", offset: -1)
+        case (.left, "bottom-left"): return .across(layout: "bottom-right", offset: -1)
+        case (.left, "right-half"): return .restore
+        case (.left, "top-right"): return .layout("top-left")
+        case (.left, "bottom-right"): return .layout("bottom-left")
+        case (.left, _): return .layout("left-half")
+
+        case (.right, "right-half"): return .across(layout: "left-half", offset: 1)
+        case (.right, "top-right"): return .across(layout: "top-left", offset: 1)
+        case (.right, "bottom-right"): return .across(layout: "bottom-left", offset: 1)
+        case (.right, "left-half"): return .restore
+        case (.right, "top-left"): return .layout("top-right")
+        case (.right, "bottom-left"): return .layout("bottom-right")
+        case (.right, _): return .layout("right-half")
+
+        case (.topLeft, _): return .layout("top-left")
+        case (.topRight, _): return .layout("top-right")
+        case (.bottomLeft, _): return .layout("bottom-left")
+        case (.bottomRight, _): return .layout("bottom-right")
+        case (.previousDisplay, _), (.nextDisplay, _): return .nothing
         }
     }
 
@@ -59,10 +101,10 @@ public enum SnapCommand: String, CaseIterable, Sendable {
 
     private var title: String {
         switch self {
-        case .left: return "Left side (repeat for ⅓, ⅔)"
-        case .right: return "Right side (repeat for ⅓, ⅔)"
-        case .fill: return "Fill screen"
-        case .restore: return "Restore previous size"
+        case .left: return "Move left"
+        case .right: return "Move right"
+        case .up: return "Move up, then full size"
+        case .down: return "Move down, then minimise"
         case .topLeft: return "Top left corner"
         case .topRight: return "Top right corner"
         case .bottomLeft: return "Bottom left corner"
@@ -76,8 +118,8 @@ public enum SnapCommand: String, CaseIterable, Sendable {
         switch self {
         case .left: return KeyCombo(kVK_LeftArrow, [.control, .option])
         case .right: return KeyCombo(kVK_RightArrow, [.control, .option])
-        case .fill: return KeyCombo(kVK_UpArrow, [.control, .option])
-        case .restore: return KeyCombo(kVK_DownArrow, [.control, .option])
+        case .up: return KeyCombo(kVK_UpArrow, [.control, .option])
+        case .down: return KeyCombo(kVK_DownArrow, [.control, .option])
         // U I over J K: the corners, as they sit on the keyboard.
         case .topLeft: return KeyCombo(kVK_ANSI_U, [.control, .option])
         case .topRight: return KeyCombo(kVK_ANSI_I, [.control, .option])

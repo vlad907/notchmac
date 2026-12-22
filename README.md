@@ -126,13 +126,18 @@ All of these can be changed or cleared in Settings → Shortcuts, and work in ev
 
 | Shortcut | Action |
 |---|---|
-| ⌃⌥← / ⌃⌥→ | Left / right half; press again for a third, then two thirds |
-| ⌃⌥↑ / ⌃⌥↓ | Fill the screen / restore the previous size |
+| ⌃⌥← / ⌃⌥→ | Move between the left half, normal size and right half; past the edge goes to the next display |
+| ⌃⌥↑ | One step up: bottom quarter, half, top quarter, full size (never full screen) |
+| ⌃⌥↓ | One step down: full size, normal size, minimised; or half, bottom quarter, minimised. ⌃⌥↑ straight after brings the window back |
 | ⌃⌥U, I, J, K | Top left, top right, bottom left, bottom right corner |
 | ⌃⌥⇧← / ⌃⌥⇧→ | Move the window to the previous / next display |
 | ⌘⇧V | Clipboard history: type to search, arrows and Return or ⌘1–9 to paste |
 
 A module offers a shortcut with `context.addHotkey(_:handler:)` in `activate()` and releases them with `context.removeHotkeys()` in `deactivate()`.
+
+## Browsing Spotify
+
+Browse opens Spotify's own web player in a drop-down under the notch. This is the one place Perch loads a website, and only when it is opened. Signing in happens on Spotify's page; WebKit keeps the session in Perch's own storage and Perch does not read it. Only Spotify and the sign-in pages it offers load there; other links open in the default browser. The page is released ten minutes after closing unless it is playing. "Open in app" shows the desktop app's window instead, and Apple Music always does.
 
 ## Clipboard privacy
 
@@ -140,6 +145,8 @@ The history stays on this Mac, in `~/Library/Application Support/Perch/Modules/c
 
 ## Known limits
 
+- The waveform follows fixed patterns, not the sound. Following the sound would need permission to record the Mac's audio.
+- On a MacBook with a Dynamic Island, macOS shows the playing song in the same spot. Turn it off in System Settings → Menu Bar → Live Activities → Now Playing.
 - Not notarized. Without the local signing identity, macOS may ask again for a permission after a rebuild.
 - Clipboard history keeps plain text, links, images and files; text formatting is not kept.
 - Moving a window to another desktop (Space) has no public API and is not offered.

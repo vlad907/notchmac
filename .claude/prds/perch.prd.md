@@ -124,6 +124,8 @@ Window snap was built on 2026-12-20 (drag a window toward the notch for layout t
 
 On 2026-12-21 the user asked for the Windows PowerToys features they miss. Global shortcuts, keyboard window snapping and clipboard history were built. Moving windows between desktops was left out: macOS has no public API for it.
 
+Later that day, also at the user's request: the arrow shortcuts follow Windows step by step, and Browse opens Spotify's website in a drop-down under the notch. The latter relaxes the "no network calls" rule for that one feature, only while the user has opened it.
+
 Pomodoro is kept but off by default. Remaining Release 1 modules (System monitor, Shelf, Calendar, Tasks) follow window management unless the user reorders again.
 
 Spotify artwork is the one exception to "no network calls" in Release 1: Spotify exposes artwork only as a web address, so showing it is an opt-in setting, off by default, limited to Spotify's image hosts.

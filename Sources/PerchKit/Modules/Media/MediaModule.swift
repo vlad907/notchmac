@@ -262,7 +262,7 @@ struct MediaView: View {
 
     private var artwork: some View {
         Button {
-            model.dockPlayerWindow()
+            model.browse()
         } label: {
             MediaArtwork(image: model.artworkImage, size: 122, cornerRadius: 16)
                 .shadow(color: (model.tint == nil ? Color.clear : tint).opacity(0.55), radius: 14, y: 5)
@@ -283,7 +283,7 @@ struct MediaView: View {
                     .kerning(0.6)
                     .foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: 0)
-                dockButton
+                browseButton
             }
             Text(track.title)
                 .font(.system(size: 17, weight: .semibold, design: .rounded))
@@ -296,10 +296,10 @@ struct MediaView: View {
         }
     }
 
-    /// Opens the player's own window under the notch, for browsing playlists and albums.
-    private var dockButton: some View {
+    /// Opens the player under the notch, for browsing playlists and albums.
+    private var browseButton: some View {
         Button {
-            model.dockPlayerWindow()
+            model.browse()
         } label: {
             Label("Browse", systemImage: "rectangle.topthird.inset.filled")
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -320,7 +320,7 @@ struct MediaView: View {
                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .foregroundStyle(DesignTokens.textPrimary)
                 Spacer(minLength: 0)
-                dockButton
+                browseButton
             }
             Text("Play something in Spotify or Apple Music and it appears here.")
                 .font(DesignTokens.bodyFont)
@@ -490,7 +490,12 @@ struct MediaSettingsView: View {
         Form {
             Section {
                 Toggle("Show Spotify album artwork", isOn: $model.loadsRemoteArtwork)
-                Text("Spotify only provides artwork as a web address, so this downloads the cover image from Spotify's servers. Turn it off to keep Perch fully offline. Apple Music artwork never uses the network.")
+                Text("Spotify only provides artwork as a web address, so this downloads the cover image from Spotify's servers. Apple Music artwork never uses the network.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Text("Browse opens Spotify's website in the notch. You sign in on Spotify's own page; Perch does not see your password. Nothing is loaded until you open it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

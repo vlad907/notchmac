@@ -120,6 +120,7 @@ import Testing
 @MainActor
 final class FakeWindow: WindowHandle {
     var frame: CGRect
+    var isMinimized = false
     init(frame: CGRect) { self.frame = frame }
     func isSame(as other: WindowHandle) -> Bool { self === other }
 }
@@ -154,6 +155,12 @@ final class FakeWindows: WindowControlling {
     func setFrame(_ frame: CGRect, of window: WindowHandle) {
         applied.append(frame)
         (window as? FakeWindow)?.frame = frame
+    }
+
+    func setMinimized(_ minimized: Bool, _ window: WindowHandle) {
+        (window as? FakeWindow)?.isMinimized = minimized
+        // The next window comes to the front.
+        if minimized { focused = nil }
     }
 }
 
@@ -446,45 +453,128 @@ final class FakeOverlays: NotchOverlayPresenting {
         return window
     }
 
-    @Test func repeatingAShortcutStepsThroughHalfThirdAndTwoThirds() {
+    private let leftHalf = CGRect(x: 0, y: 40, width: 868, height: 1023)
+    private let rightHalf = CGRect(x: 868, y: 40, width: 868, height: 1023)
+    private let full = CGRect(x: 0, y: 40, width: 1736, height: 1023)
+    private let normal = CGRect(x: 300, y: 200, width: 500, height: 400)
+
+    @Test func upStepsFromBottomQuarterToFullSizeAndStops() {
         let model = makeModel()
         model.activate()
-        let window = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
-        let widths = (0..<4).map { _ -> CGFloat in press(.left); return window.frame.width }
-        #expect(widths == [868, 579, 1157, 868])
-        #expect(window.frame.minX == 0)
-
-        // Changing direction starts again at a half.
-        press(.right)
-        #expect(window.frame == CGRect(x: 868, y: 40, width: 868, height: 1023))
+        let window = focus(normal)
+        press(.bottomLeft)
+        press(.up)
+        #expect(window.frame == leftHalf)
+        press(.up)
+        #expect(window.frame == CGRect(x: 0, y: 40, width: 868, height: 512))
+        press(.up)
+        #expect(window.frame == full)
+        let count = windows.applied.count
+        press(.up)
+        #expect(windows.applied.count == count)
     }
 
-    @Test func aWindowMovedByHandStartsTheStepsAgain() {
+    @Test func upFillsTheScreenFromAnyOrdinaryPlace() {
         let model = makeModel()
         model.activate()
-        let window = focus(CGRect(x: 300, y: 200, width: 500, height: 400))
+        let window = focus(normal)
+        press(.up)
+        #expect(window.frame == full)
+    }
+
+    @Test func downStepsBackRestoresAndFinallyMinimises() {
+        let model = makeModel()
+        model.activate()
+        let window = focus(normal)
+        press(.up)
+        press(.down)
+        #expect(window.frame == normal)
+
+        press(.right)
+        press(.down)
+        #expect(window.frame == CGRect(x: 868, y: 552, width: 868, height: 511))
+        #expect(!window.isMinimized)
+        press(.down)
+        #expect(window.isMinimized)
+
+        // Straight back up again, in its old place.
+        press(.up)
+        #expect(!window.isMinimized)
+        #expect(window.frame.minY == 552)
+    }
+
+    @Test func anotherShortcutForgetsTheMinimisedWindow() {
+        let model = makeModel()
+        model.activate()
+        let first = focus(normal)
+        press(.down)
+        #expect(first.isMinimized)
+        let second = focus(normal)
+        press(.left)
+        press(.up)
+        #expect(first.isMinimized)
+        #expect(second.frame.height == 512)
+    }
+
+    @Test func leftAndRightGoThroughTheNormalSizeAndWrapOnOneDisplay() {
+        let model = makeModel()
+        model.activate()
+        let window = focus(normal)
+        let frames = (0..<4).map { _ -> CGRect in press(.left); return window.frame }
+        #expect(frames == [leftHalf, rightHalf, normal, leftHalf])
+        press(.right)
+        #expect(window.frame == normal)
+        press(.right)
+        #expect(window.frame == rightHalf)
+    }
+
+    @Test func quartersMoveSideways() {
+        let model = makeModel()
+        model.activate()
+        let window = focus(normal)
+        press(.topLeft)
+        press(.right)
+        #expect(window.frame == CGRect(x: 868, y: 40, width: 868, height: 512))
+        press(.left)
+        #expect(window.frame.minX == 0)
+    }
+
+    @Test func goingPastTheEdgeCrossesToTheNextDisplay() {
+        displays.extra = [SnapScreen(
+            frame: CGRect(x: 1736, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 1736, y: 0, width: 1920, height: 1055)
+        )]
+        let model = makeModel()
+        model.activate()
+        let window = focus(normal)
+        press(.right)
+        press(.right)
+        #expect(window.frame == CGRect(x: 1736, y: 78, width: 960, height: 1055))
+        // Restoring keeps it on the new display.
+        press(.right)
+        #expect(window.frame.minX > 1736 && window.frame.width < 960)
+    }
+
+    @Test func aWindowMovedByHandStartsAfresh() {
+        let model = makeModel()
+        model.activate()
+        let window = focus(normal)
         press(.left)
         window.frame = CGRect(x: 400, y: 300, width: 868, height: 700)
-        press(.left)
-        #expect(window.frame.width == 868)
+        press(.up)
+        #expect(window.frame == full)
+        press(.down)
+        #expect(window.frame == CGRect(x: 400, y: 300, width: 868, height: 700))
     }
 
-    @Test func restoreGoesBackToTheSizeBeforeTheFirstSnap() {
+    @Test func aWindowFilledByHandStillSteps() {
         let model = makeModel()
         model.activate()
-        let original = CGRect(x: 300, y: 200, width: 500, height: 400)
-        let window = focus(original)
-        press(.left)
-        press(.fill)
-        press(.bottomRight)
-        #expect(window.frame == CGRect(x: 868, y: 552, width: 868, height: 511))
-        press(.restore)
-        #expect(window.frame == original)
-
-        // Nothing left to restore.
-        let count = windows.applied.count
-        press(.restore)
-        #expect(windows.applied.count == count)
+        let window = focus(full)
+        press(.up)
+        #expect(windows.applied.isEmpty)
+        press(.down)
+        #expect(window.isMinimized)
     }
 
     @Test func eachWindowRemembersItsOwnSize() {
@@ -495,7 +585,7 @@ final class FakeOverlays: NotchOverlayPresenting {
         let second = focus(CGRect(x: 700, y: 90, width: 600, height: 300))
         press(.right)
         windows.focused = first
-        press(.restore)
+        press(.right)
         #expect(first.frame == CGRect(x: 10, y: 50, width: 500, height: 400))
         #expect(second.frame.minX == 868)
     }
@@ -508,7 +598,7 @@ final class FakeOverlays: NotchOverlayPresenting {
         mouse.send(.up, 670, 1070)
         scheduler.advance(by: 0.1)
         windows.focused = window
-        press(.restore)
+        press(.right)
         #expect(window.frame == CGRect(x: 200, y: 500, width: 800, height: 600))
     }
 
@@ -524,9 +614,9 @@ final class FakeOverlays: NotchOverlayPresenting {
         press(.nextDisplay)
         #expect(window.frame == CGRect(x: 1736, y: 78, width: 960, height: 1055))
 
-        // Still counts as snapped there, so repeating steps on.
-        press(.left)
-        #expect(window.frame == CGRect(x: 1736, y: 78, width: 640, height: 1055))
+        // Still counts as snapped there, so the arrows step on.
+        press(.up)
+        #expect(window.frame.minX == 1736 && window.frame.height < 600)
         press(.nextDisplay)
         #expect(window.frame.minX == 0)
     }

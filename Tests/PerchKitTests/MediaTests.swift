@@ -526,6 +526,124 @@ final class FakeMediaNotifications: MediaNotificationSource {
 }
 
 @MainActor
+final class FakePage: SpotifyPage {
+    let view = NSView()
+    var onStatus: ((SpotifyPageStatus) -> Void)?
+    var loads = 0, reloads = 0
+    var isPlaying = false
+    var isClosed = false
+    func load() { loads += 1 }
+    func reload() { reloads += 1 }
+    func goBack() {}
+    func isPlayingAudio() async -> Bool { isPlaying }
+    func close() { isClosed = true }
+}
+
+@MainActor
+@Suite struct SpotifyBrowserTests {
+    @MainActor
+    final class Pages { var made: [FakePage] = [] }
+
+    private let scheduler = ManualScheduler()
+    private let overlays = FakeOverlays()
+    private let pages = Pages()
+    private let screen = SnapScreen(
+        frame: CGRect(x: 0, y: 0, width: 1736, height: 1133),
+        visibleFrame: CGRect(x: 0, y: 0, width: 1736, height: 1088)
+    )
+
+    private func makeBrowser() -> SpotifyBrowser {
+        let pages = pages
+        let context = ModuleContext(
+            moduleID: "media", defaults: UserDefaults(suiteName: "perch.tests.browser")!,
+            storageDirectory: FileManager.default.temporaryDirectory, scheduler: scheduler,
+            overlays: overlays, liveActivitySink: { _ in }
+        )
+        return SpotifyBrowser(context: context) {
+            let page = FakePage()
+            pages.made.append(page)
+            return page
+        }
+    }
+
+    @Test func nothingLoadsUntilOpenedAndReopeningKeepsThePage() {
+        let browser = makeBrowser()
+        #expect(pages.made.isEmpty)
+        browser.open(on: screen)
+        #expect(browser.isOpen && overlays.isShowing)
+        browser.close()
+        #expect(!browser.isOpen && !overlays.isShowing)
+        scheduler.advance(by: 60)
+        browser.open(on: screen)
+        #expect(pages.made.count == 1)
+        #expect(pages.made[0].loads == 1)
+        #expect(scheduler.pendingCount == 0)
+    }
+
+    @Test func aClosedPageIsReleasedUnlessItIsPlaying() async {
+        let browser = makeBrowser()
+        browser.open(on: screen)
+        // Never while it is open.
+        await browser.releaseIfQuiet()
+        #expect(browser.page != nil)
+
+        browser.close()
+        pages.made[0].isPlaying = true
+        await browser.releaseIfQuiet()
+        #expect(browser.page != nil)
+        pages.made[0].isPlaying = false
+        await browser.releaseIfQuiet()
+        #expect(browser.page == nil && pages.made[0].isClosed)
+    }
+
+    @Test func aFailedPageIsTriedAgainWhenReopened() {
+        let browser = makeBrowser()
+        browser.open(on: screen)
+        pages.made[0].onStatus?(SpotifyPageStatus(error: "offline"))
+        browser.close()
+        browser.open(on: screen)
+        #expect(pages.made[0].reloads == 1)
+    }
+
+    @Test func turningTheModuleOffFreesEverything() {
+        let browser = makeBrowser()
+        browser.open(on: screen)
+        browser.shutDown()
+        #expect(pages.made[0].isClosed && browser.page == nil)
+        #expect(!overlays.isShowing)
+        #expect(scheduler.pendingCount == 0)
+    }
+
+    @Test func withoutANotchItSaysSo() {
+        overlays.contentRect = nil
+        let browser = makeBrowser()
+        #expect(!browser.open(on: screen))
+        #expect(!browser.isOpen)
+    }
+
+    @Test func itFitsSmallScreens() {
+        #expect(SpotifyBrowser.size(for: screen) == CGSize(width: 1000, height: 680))
+        let small = SnapScreen(frame: CGRect(x: 0, y: 0, width: 1000, height: 700), visibleFrame: CGRect(x: 0, y: 0, width: 1000, height: 660))
+        #expect(SpotifyBrowser.size(for: small) == CGSize(width: 800, height: 495))
+    }
+
+    @Test func onlySpotifyAndItsSignInPagesLoadInside() {
+        func go(_ address: String, main: Bool = true) -> SpotifyWeb.Destination {
+            SpotifyWeb.destination(for: URL(string: address), isMainFrame: main)
+        }
+        #expect(go("https://open.spotify.com/playlist/1") == .here)
+        #expect(go("https://accounts.spotify.com/login") == .here)
+        #expect(go("https://accounts.google.com/o/oauth2") == .here)
+        #expect(go("https://notspotify.com") == .browser)
+        #expect(go("https://spotify.com.example.com") == .browser)
+        #expect(go("http://open.spotify.com") == .blocked)
+        #expect(go("spotify:track:1") == .blocked)
+        #expect(go("file:///etc/hosts", main: false) == .blocked)
+        #expect(go("https://www.google.com/recaptcha", main: false) == .here)
+    }
+}
+
+@MainActor
 @Suite struct EqualizerBarsTests {
     @Test func barsMoveOnlyWhilePlayingAndOnScreen() {
         let bars = EqualizerLayerView()

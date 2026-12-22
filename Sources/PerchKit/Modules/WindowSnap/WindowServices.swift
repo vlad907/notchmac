@@ -25,6 +25,8 @@ protocol WindowControlling: AnyObject {
     /// A window's frame in top-left coordinates.
     func frame(of window: WindowHandle) -> CGRect?
     func setFrame(_ frame: CGRect, of window: WindowHandle)
+    /// Sends a window to the Dock, or brings it back and to the front.
+    func setMinimized(_ minimized: Bool, _ window: WindowHandle)
 }
 
 /// Window control through the public Accessibility API.
@@ -110,6 +112,17 @@ final class AXWindowController: WindowControlling {
         setSize(element, kAXSizeAttribute, frame.size)
         setPoint(element, kAXPositionAttribute, frame.origin)
         setSize(element, kAXSizeAttribute, frame.size)
+    }
+
+    func setMinimized(_ minimized: Bool, _ window: WindowHandle) {
+        guard let element = (window as? AXWindow)?.element else { return }
+        AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, minimized as CFBoolean)
+        guard !minimized else { return }
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        var pid: pid_t = 0
+        if AXUIElementGetPid(element, &pid) == .success {
+            NSRunningApplication(processIdentifier: pid)?.activate()
+        }
     }
 
     // MARK: - Accessibility helpers
